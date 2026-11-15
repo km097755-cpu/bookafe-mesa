@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bookafé | Pedido na mesa</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#17120f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icones/mesa-192.png">
+<link rel="apple-touch-icon" href="icones/mesa-apple-180.png">
+<meta name="apple-mobile-web-app-title" content="Mesa">
+<style>
+  :root {
+    --fundo: #17120f; --painel: #211a15; --painel2: #2a211b; --linha: #3d3027;
+    --creme: #f3e6d0; --suave: #b9a892; --laranja: #ff6a2b; --sobre-laranja: #1a120c;
+    --verde: #7fd6a1; --vermelho: #b00020;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--fundo); color: var(--creme); font: 15px/1.4 "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; }
+  h2 { font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--suave); margin: 0 0 10px; font-weight: 600; }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--laranja); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+
+  .topo { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 18px; border-bottom: 1px solid var(--linha); flex: none; }
+  .marca { font-weight: 800; font-size: 20px; letter-spacing: .04em; white-space: nowrap; }
+  .marca span { color: var(--laranja); }
+  .marca small { font-weight: 500; font-size: 13px; color: var(--suave); letter-spacing: 0; margin-left: 10px; }
+  .abas { display: flex; gap: 6px; }
+  .abas button { background: transparent; border: 1px solid var(--linha); border-radius: 999px; padding: 8px 16px; min-height: 40px; color: var(--suave); white-space: nowrap; }
+  .abas button[aria-selected="true"] { background: var(--creme); border-color: var(--creme); color: var(--fundo); font-weight: 600; }
+  .conta { display: inline-block; min-width: 22px; padding: 0 6px; margin-left: 6px; border-radius: 999px; background: var(--laranja); color: var(--sobre-laranja); font-weight: 700; font-size: 13px; text-align: center; }
+  .conta.zero { background: var(--linha); color: var(--suave); }
+
+  main { flex: 1; min-height: 0; }
+  #tela-novo { display: grid; grid-template-columns: minmax(0, 1fr) 380px; height: 100%; }
+  .cardapio { overflow-y: auto; padding: 16px 18px 28px; min-width: 0; }
+  #busca { width: 100%; background: var(--painel); border: 1px solid var(--linha); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
+  #busca::placeholder { color: var(--suave); }
+  .grupo { margin-bottom: 20px; }
+  .item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 12px; border-radius: 10px; background: var(--painel); margin-bottom: 6px; }
+  .item .txt { min-width: 0; }
+  .item .nome { font-weight: 600; }
+  .item .desc { font-size: 13px; color: var(--suave); overflow-wrap: anywhere; }
+  .item .botoes { display: flex; gap: 6px; flex: none; }
+  .preco { background: var(--painel2); border: 1px solid var(--linha); border-radius: 8px; padding: 6px 10px; min-height: 40px; min-width: 92px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .preco:hover { border-color: var(--laranja); }
+  .preco b { color: var(--laranja); margin-right: 6px; }
+
+  /* a lista do pedido rola; total e botões ficam sempre à vista embaixo */
+  .pedido { border-left: 1px solid var(--linha); background: var(--painel); display: flex; flex-direction: column; min-height: 0; }
+  .pedido .rola { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .pedido .pe { flex: none; padding: 12px 16px 16px; border-top: 1px solid var(--linha); display: flex; flex-direction: column; gap: 10px; }
+  .pedido h2 { margin: 0; }
+  #mesas { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+  #mesas button { background: var(--painel2); border: 1px solid var(--linha); border-radius: 8px; min-height: 40px; padding: 0; font-variant-numeric: tabular-nums; }
+  #mesas button.balcao { grid-column: span 3; }
+  #mesas button[aria-pressed="true"] { background: var(--laranja); border-color: var(--laranja); color: var(--sobre-laranja); font-weight: 700; }
+  .outra { display: flex; align-items: center; gap: 8px; color: var(--suave); font-size: 13px; grid-column: span 3; }
+  .outra input { width: 100%; min-width: 0; background: var(--painel2); border: 1px solid var(--linha); border-radius: 8px; padding: 8px; min-height: 40px; color: var(--creme); }
+  #mesa-atual { font-size: 13px; color: var(--suave); margin: 0; }
+  #mesa-atual b { color: var(--creme); }
+
+  #linhas { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  #linhas li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; align-items: center; padding: 8px 10px; background: var(--painel2); border-radius: 8px; }
+  #linhas .nome { font-weight: 600; overflow-wrap: anywhere; }
+  #linhas .sub { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  .qtd { display: flex; align-items: center; gap: 6px; }
+  .qtd button { width: 34px; height: 34px; border-radius: 8px; background: var(--painel); border: 1px solid var(--linha); font-size: 18px; line-height: 1; padding: 0; }
+  .qtd output { min-width: 22px; text-align: center; font-variant-numeric: tabular-nums; font-weight: 700; }
+  .tirar { background: transparent; border: 0; color: var(--suave); text-decoration: underline; font-size: 13px; padding: 4px; justify-self: end; }
+  #vazio { color: var(--suave); margin: 0; font-size: 14px; }
+  .obs { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--suave); }
+  .obs textarea { background: var(--painel2); border: 1px solid var(--linha); border-radius: 8px; padding: 8px; resize: vertical; color: var(--creme); }
+  .total { display: flex; justify-content: space-between; align-items: baseline; }
+  .total strong { font-size: 24px; font-variant-numeric: tabular-nums; }
+  .principal { background: var(--laranja); color: var(--sobre-laranja); border: 0; border-radius: 10px; min-height: 48px; font-weight: 700; font-size: 16px; }
+  .secundario { background: transparent; border: 1px solid var(--linha); border-radius: 10px; min-height: 40px; padding: 0 14px; color: var(--suave); }
+  .secundario.confirma { border-color: var(--laranja); color: var(--laranja); }
+
+  #barra-pedido { display: none; position: sticky; bottom: 0; z-index: 10; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 54px; padding: 0 16px; border: 0; background: var(--laranja); color: var(--sobre-laranja); font-weight: 700; font-size: 16px; font-variant-numeric: tabular-nums; }
+  #barra-pedido.some { visibility: hidden; }
+
+  #tela-pedidos { height: 100%; overflow-y: auto; padding: 16px 18px 28px; }
+  .cab { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 22px 0 10px; }
+  .cab h2 { margin: 0; }
+  .cartoes { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+  .cartao { background: var(--painel); border: 1px solid var(--linha); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .cartao.aberto { border-color: var(--laranja); }
+  .cartao .cima { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .cartao .mesa { font-size: 20px; font-weight: 800; }
+  .cartao .hora { font-size: 13px; color: var(--suave); white-space: nowrap; }
+  .cartao ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  .cartao li { display: flex; justify-content: space-between; gap: 10px; }
+  .cartao li span:first-child { overflow-wrap: anywhere; min-width: 0; }
+  .cartao li span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--suave); }
+  .cartao .nota { font-size: 13px; background: var(--painel2); border-radius: 8px; padding: 6px 8px; overflow-wrap: anywhere; }
+  .cartao .soma { display: flex; justify-content: space-between; font-weight: 700; border-top: 1px solid var(--linha); padding-top: 8px; margin-top: auto; font-variant-numeric: tabular-nums; }
+  .cartao.entregue { opacity: .75; }
+  .cartao.entregue .mesa { font-size: 16px; }
+  .nada { color: var(--suave); margin: 0; }
+
+  #aviso { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); background: var(--creme); color: var(--fundo); padding: 10px 18px; border-radius: 999px; font-weight: 600; max-width: calc(100% - 32px); text-align: center; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 20; }
+  #aviso.mostra { opacity: 1; }
+  #aviso.erro { background: #ffd9d2; color: #5c0011; }
+  #falha-gravar { background: var(--vermelho); color: #fff; padding: 10px 14px; font-weight: 600; text-align: center; flex: none; }
+  #teste-resultado { flex: none; padding: 6px 14px; font-size: 13px; background: var(--painel2); border-top: 1px solid var(--linha); }
+  #teste-resultado.ok { color: var(--verde); }
+  #teste-resultado.falhou { color: #ff9c8a; }
+
+  @media (max-width: 860px) {
+    #tela-novo { grid-template-columns: 1fr; height: auto; }
+    main { overflow-y: auto; }
+    .cardapio, .pedido .rola { overflow: visible; }
+    .pedido { border-left: 0; border-top: 1px solid var(--linha); scroll-margin-top: 8px; }
+    .marca small { display: none; }
+    /* celular: barra fixa embaixo leva até o pedido, que fica depois do cardápio */
+    #barra-pedido { display: flex; }
+    .topo { padding: 8px 12px; gap: 8px; }
+    .marca { font-size: 17px; }
+    .abas button { padding: 8px 12px; }
+    .cardapio { padding: 12px 12px 20px; }
+    .preco { min-width: 76px; padding: 6px 8px; }
+  }
+  @media (prefers-reduced-motion: reduce) { #aviso { transition: none; } }
+</style>
+</head>
+<body>
+<header class="topo">
+  <div class="marca">BOOK<span>AFÉ</span><small>Pedido na mesa</small></div>
+  <nav class="abas" role="tablist" aria-label="Telas">
+    <button type="button" id="aba-novo" role="tab" aria-selected="true" aria-controls="tela-novo">Novo pedido</button>
+    <button type="button" id="aba-pedidos" role="tab" aria-selected="false" aria-controls="tela-pedidos">Pedidos <span id="conta-abertos" class="conta zero">0</span></button>
+  </nav>
+</header>
+
+<main>
+  <section id="tela-novo" role="tabpanel" aria-labelledby="aba-novo">
+    <div class="cardapio">
+      <input id="busca" type="search" placeholder="Buscar item" aria-label="Buscar item do cardápio" autocomplete="off">
+      <div id="lista-cardapio"></div>
+      <p id="sem-resultado" class="nada" hidden>Nenhum item encontrado.</p>
+    </div>
+    <aside class="pedido" aria-label="Pedido em andamento">
+      <div class="rola">
+        <h2>Mesa</h2>
+        <div id="mesas"></div>
+        <p id="mesa-atual" aria-live="polite">Escolha a mesa.</p>
+        <h2>Pedido</h2>
+        <ul id="linhas"></ul>
+        <p id="vazio">Toque nos itens do cardápio para montar o pedido.</p>
+        <label class="obs">Observação
+          <textarea id="obs" maxlength="200" rows="2" placeholder="Ex.: sem açúcar"></textarea>
+        </label>
+      </div>
+      <div class="pe">
+        <div class="total"><span>Total</span><strong id="total">R$ 0,00</strong></div>
+        <button type="button" id="enviar" class="principal">Enviar pedido</button>
+        <button type="button" id="limpar" class="secundario">Limpar pedido</button>
+      </div>
+    </aside>
+    <button type="button" id="barra-pedido"><span id="barra-texto">Ver pedido</span><span id="barra-total">R$ 0,00</span></button>
+  </section>
+
+  <section id="tela-pedidos" role="tabpanel" aria-labelledby="aba-pedidos" hidden>
+    <h2>Em aberto</h2>
+    <div id="abertos" class="cartoes"></div>
+    <p id="sem-abertos" class="nada">Nenhum pedido em aberto.</p>
+    <div class="cab">
+      <h2>Entregues</h2>
+      <button type="button" id="limpar-entregues" class="secundario">Limpar entregues</button>
+    </div>
+    <div id="entregues" class="cartoes"></div>
+    <p id="sem-entregues" class="nada">Nenhum pedido entregue.</p>
+  </section>
+</main>
+
+<div id="aviso" role="status" aria-live="polite"></div>
+<script src="cardapio-dados.js"></script>
+<script src="pedido-na-mesa.js"></script>
+</body>
+</html>
