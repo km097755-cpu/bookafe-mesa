@@ -106,6 +106,27 @@
   #nuvem-estado { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--linha); white-space: nowrap; }
   #nuvem-estado.ok { color: #9ad8a4; }
   #nuvem-estado.erro { color: #ffb3ab; border-color: #e0554a; font-weight: 700; }
+  .cartao .numero { font-size: 13px; color: var(--suave); }
+  #sair { padding: 4px 10px; min-height: 0; font-size: 12px; }
+
+  /* painel do atendente: com os pedidos pela internet ligados, só abre depois do login */
+  #login { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--fundo); }
+  #login[hidden] { display: none; }
+  #login form { background: var(--painel); border: 1px solid var(--linha); border-radius: 14px; padding: 22px; width: min(380px, 100%); display: flex; flex-direction: column; gap: 12px; }
+  #login h1 { margin: 0; font-size: 20px; }
+  #login p { margin: 0; color: var(--suave); font-size: 14px; }
+  #login label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--suave); }
+  #login input { background: var(--painel2); border: 1px solid var(--linha); border-radius: 8px; padding: 10px; min-height: 44px; color: var(--creme); font-size: 16px; }
+  #login-erro { color: #ffb3ab; font-weight: 600; }
+  body.bloqueado > header, body.bloqueado > main { display: none; }
+
+  /* confirmação do pedido no celular do cliente */
+  #recebido { background: var(--painel); color: var(--creme); border: 1px solid var(--laranja); border-radius: 14px; padding: 22px; width: min(340px, calc(100% - 24px)); text-align: center; }
+  #recebido[open] { display: flex; flex-direction: column; gap: 10px; }
+  #recebido::backdrop { background: rgba(0, 0, 0, .72); }
+  #recebido h2 { margin: 0; }
+  #recebido p { margin: 0; color: var(--suave); }
+  #recebido-numero { font-size: 44px; font-weight: 800; color: var(--creme); font-variant-numeric: tabular-nums; }
   .cartao.entregue { opacity: .75; }
   .cartao.entregue .mesa { font-size: 16px; }
   .nada { color: var(--suave); margin: 0; }
@@ -158,6 +179,7 @@
     <button type="button" id="aba-pedidos" role="tab" aria-selected="false" aria-controls="tela-pedidos">Pedidos <span id="conta-abertos" class="conta zero">0</span></button>
   </nav>
   <div id="nuvem-estado" class="so-atendente" role="status" hidden></div>
+  <button type="button" id="sair" class="secundario so-atendente" hidden>Sair</button>
 </header>
 
 <main>
@@ -210,6 +232,25 @@
   <button type="button" id="pix-copiar" class="secundario">Copiar código Pix</button>
   <button type="button" id="pix-fechar" class="principal">Fechar</button>
 </dialog>
+
+<dialog id="recebido" aria-labelledby="recebido-titulo">
+  <h2 id="recebido-titulo">Pedido recebido!</h2>
+  <p>Número do seu pedido</p>
+  <p id="recebido-numero"></p>
+  <p id="recebido-resumo"></p>
+  <button type="button" id="recebido-ok" class="principal">Ok</button>
+</dialog>
+
+<section id="login" hidden aria-labelledby="login-titulo">
+  <form id="login-form" autocomplete="on">
+    <h1 id="login-titulo">Painel de pedidos</h1>
+    <p>Entre com o e-mail e a senha do Bookafé para ver os pedidos.</p>
+    <label>E-mail <input id="login-email" type="email" autocomplete="username" required></label>
+    <label>Senha <input id="login-senha" type="password" autocomplete="current-password" required></label>
+    <p id="login-erro" role="alert" hidden></p>
+    <button type="submit" id="login-entrar" class="principal">Entrar</button>
+  </form>
+</section>
 
 <div id="aviso" role="status" aria-live="polite"></div>
 <script src="cardapio-dados.js"></script>

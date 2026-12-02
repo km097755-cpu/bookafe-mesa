@@ -1,6 +1,6 @@
 // Pedido na mesa (cardápio de DENTRO do Bookafé).
 // O atendente escolhe a mesa, marca os itens e envia; o pedido vai para a lista "Pedidos".
-// Tudo fica guardado neste PC (localStorage do programa). A internet só é usada para o pedido do cliente chegar (nuvem-dados.js).
+// Tudo fica guardado neste PC (localStorage do programa). A internet só é usada para o pedido do cliente chegar ao painel (nuvem-dados.js).
 // "Cobrar no Pix" mostra o QR Code com o total do pedido (pix-dados.js e pix-qrcode.js); não confere pagamento.
 (function () {
   'use strict';
@@ -15,28 +15,27 @@
   var MENU = window.CARDAPIO || [];
   var MESAS = 12;
   var QTD_MAX = 99;
-  var WHATSAPP = '5517981131409'; // o mesmo número do cardápio de fora
-
-  // Pedidos pela internet (nuvem-dados.js): o cliente grava o pedido num banco online (Firebase Realtime Database,
-  // só HTTP, sem biblioteca) e o app do atendente busca de lá a cada 3 s. Sem endereço configurado: tudo como antes (WhatsApp).
+  // Pedidos pela internet (nuvem-dados.js): Firebase Firestore por HTTP (sem biblioteca). O cliente grava o pedido;
+  // o painel do atendente (sem ?mesa=) só abre depois do login e lê os pedidos novos a cada 3 s.
   var LOCAL = location.protocol === 'file:' || ['localhost', '127.0.0.1', '[::1]'].indexOf(location.hostname) !== -1;
   var CH_VISTOS = 'bookafe-mesa-vistos-v1' + SUFIXO;
   var DOZE_HORAS = 12 * 3600000;
   function configNuvem() {
     var c = window.NUVEM || {};
-    var url = String(c.url || ''), segredo = String(c.segredo || '');
+    var projeto = String(c.projeto || ''), chave = String(c.chave || '');
+    var fs = 'https://firestore.googleapis.com', auth = 'https://identitytoolkit.googleapis.com', tok = 'https://securetoken.googleapis.com';
     if (LOCAL) { // só no PC ou em servidor local: o autoteste aponta para um servidor de mentira
-      var qu = /[?&]nuvem=([^&#]*)/.exec(location.search), qs = /[?&]segredo=([^&#]*)/.exec(location.search);
-      try { if (qu) url = decodeURIComponent(qu[1]); if (qs) segredo = decodeURIComponent(qs[1]); } catch (e) { /* fica o da configuração */ }
+      var pega = function (nome) { var m = new RegExp('[?&]' + nome + '=([^&#]*)').exec(location.search); try { return m ? decodeURIComponent(m[1]) : null; } catch (e) { return null; } };
+      var u = pega('nuvem');
+      if (u && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/i.test(u)) { fs = auth = tok = u.replace(/\/+$/, ''); if (pega('projeto')) projeto = pega('projeto'); if (pega('chave')) chave = pega('chave'); }
     }
-    var urlBoa = /^https:\/\/[^\s\/]+/i.test(url) || (LOCAL && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(url));
-    if (!urlBoa || !/^[A-Za-z0-9_-]{12,}$/.test(segredo)) return null;
-    return { base: url.replace(/\/+$/, '') + '/pedidos/' + segredo };
+    if (!/^[a-z][a-z0-9-]{2,38}[a-z0-9]$/.test(projeto) || !/^[A-Za-z0-9_-]{20,}$/.test(chave)) return null;
+    return { projeto: projeto, chave: chave, fs: fs, auth: auth, tok: tok };
   }
   var NUVEM = configNuvem();
 
   // QR Code da mesa: o endereço vem com ?mesa=3 (ou ?mesa=balcao). Aí quem usa é o CLIENTE, no celular dele:
-  // a mesa já vem escolhida, o pedido vai pelo WhatsApp do Bookafé e o Pix é pago no próprio app.
+  // a mesa já vem escolhida, o pedido vai para o painel do Bookafé e o Pix é pago no próprio app.
   // Sem ?mesa= continua sendo a tela do atendente (programa de PC).
   function mesaDaUrl(busca) {
     var m = /[?&]mesa=([^&#]*)/.exec(busca || '');
@@ -179,30 +178,186 @@
     rascunho = novoRascunho();
     guardarRascunho();
     desenharTudo();
-    // no celular do cliente com internet, o aviso vem depois que o banco confirma
-    if (!(CLIENTE && NUVEM)) avisar('Pedido enviado: ' + rotuloMesa(p.mesa) + ', ' + dinheiro(p.total) + '.');
+    // no celular do cliente o aviso vem depois que o Firestore confirma
+    if (!CLIENTE) avisar('Pedido enviado: ' + rotuloMesa(p.mesa) + ', ' + dinheiro(p.total) + '.');
     return p;
   }
 
-  // ---------- pedidos pela internet ----------
+  // ---------- pedidos pela internet (Firebase Firestore + login do administrador) ----------
+  // Só HTTP (REST), sem biblioteca. Cliente: grava o pedido (as regras só deixam CRIAR). Painel: só depois do login,
+  // lê os pedidos novos, mostra na lista e marca o pedido no Firestore como "recebido" (e depois "entregue").
+  var CH_SESSAO = 'bookafe-mesa-sessao-v1' + SUFIXO;
+  var DB = NUVEM ? 'projects/' + NUVEM.projeto + '/databases/(default)/documents' : '';
   function comLimite(ms) { return typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined; }
-  // cliente: grava o pedido no banco (create-only pelas regras). Devolve uma promessa de true/false.
+  function comChave(url) { return url + (url.indexOf('?') === -1 ? '?' : '&') + 'key=' + encodeURIComponent(NUVEM.chave); }
+  // devolve { ok, status, json }; falha de rede vira promessa rejeitada
+  function chamar(url, o) {
+    o = o || {};
+    var cab = {}, init = { method: o.metodo || 'GET', headers: cab, cache: 'no-store', signal: comLimite(10000) };
+    if (o.form) { cab['Content-Type'] = 'application/x-www-form-urlencoded'; init.body = o.form; }
+    else if (o.corpo) { cab['Content-Type'] = 'application/json'; init.body = JSON.stringify(o.corpo); }
+    if (o.token) cab.Authorization = 'Bearer ' + o.token;
+    return fetch(url, init).then(function (r) {
+      return r.text().then(function (t) {
+        var j = null;
+        try { j = t ? JSON.parse(t) : null; } catch (e) { j = null; }
+        return { ok: r.ok, status: r.status, json: j };
+      });
+    });
+  }
+  // valores do Firestore: { stringValue }, { integerValue: "12" }, { arrayValue: { values } }, { mapValue: { fields } }...
+  function paraFs(v) {
+    if (v === null || v === undefined) return { nullValue: null };
+    if (typeof v === 'string') return { stringValue: v };
+    if (typeof v === 'boolean') return { booleanValue: v };
+    if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+    if (Array.isArray(v)) return { arrayValue: { values: v.map(paraFs) } };
+    var f = {};
+    Object.keys(v).forEach(function (k) { f[k] = paraFs(v[k]); });
+    return { mapValue: { fields: f } };
+  }
+  function deFs(v) {
+    if (!v || typeof v !== 'object') return null;
+    if ('stringValue' in v) return v.stringValue;
+    if ('integerValue' in v) return Number(v.integerValue);
+    if ('doubleValue' in v) return Number(v.doubleValue);
+    if ('booleanValue' in v) return v.booleanValue;
+    if ('timestampValue' in v) return v.timestampValue;
+    if ('arrayValue' in v) return (v.arrayValue.values || []).map(deFs);
+    if ('mapValue' in v) { var o = {}, f = v.mapValue.fields || {}; Object.keys(f).forEach(function (k) { o[k] = deFs(f[k]); }); return o; }
+    return null;
+  }
+
+  // ----- cliente: número do pedido (contador) e gravação do pedido -----
+  function proximoNumero() {
+    return chamar(comChave(NUVEM.fs + '/v1/' + DB + ':commit'), { metodo: 'POST', corpo: { writes: [{
+      update: { name: DB + '/contadores/pedidos' },
+      updateTransforms: [{ fieldPath: 'n', increment: { integerValue: '1' } }]
+    }] } }).then(function (r) {
+      var t = r.ok && r.json && r.json.writeResults && r.json.writeResults[0] && r.json.writeResults[0].transformResults;
+      var n = t && t[0] ? Number(t[0].integerValue) : 0;
+      return Number.isInteger(n) && n > 0 ? n : 0;
+    });
+  }
+  // true = o Firestore guardou. Pedido que já existe (409) conta como guardado: foi o envio anterior que chegou sem resposta.
   function paraNuvem(p) {
-    var corpo = { id: p.id, mesa: p.mesa, hora: p.hora, itens: p.itens, obs: p.obs, total: p.total };
-    return fetch(NUVEM.base + '/' + encodeURIComponent(p.id) + '.json', { method: 'PUT', body: JSON.stringify(corpo), signal: comLimite(10000) })
-      .then(function (r) { return r.ok; }, function () { return false; });
+    return (p.numero ? Promise.resolve(p.numero) : proximoNumero()).then(function (n) {
+      if (!n) return false;
+      p.numero = n; guardarPedidos();
+      var corpo = { fields: {
+        id: { stringValue: p.id }, numero: { integerValue: String(n) }, mesa: { stringValue: p.mesa },
+        itens: paraFs(p.itens), obs: { stringValue: p.obs }, totalCentavos: { integerValue: String(p.total) },
+        criadoEm: { timestampValue: p.hora }, estado: { stringValue: 'novo' }
+      } };
+      return chamar(comChave(NUVEM.fs + '/v1/' + DB + '/pedidos?documentId=' + encodeURIComponent(p.id)), { metodo: 'POST', corpo: corpo })
+        .then(function (r) { return r.ok || r.status === 409; });
+    }).catch(function () { return false; });
+  }
+  function confirmar(p) {
+    $('recebido-numero').textContent = String(p.numero);
+    $('recebido-resumo').textContent = rotuloMesa(p.mesa) + ' · ' + dinheiro(p.total);
+    if (!$('recebido').open) $('recebido').showModal();
   }
   function mandarParaNuvem(p) {
+    if (!NUVEM) {
+      p.nuvem = 'falhou'; guardarPedidos(); desenharPedidos();
+      avisar('Os pedidos pela internet ainda não estão ligados. Chame o atendente.', true);
+      return Promise.resolve(false);
+    }
     p.nuvem = 'enviando'; guardarPedidos(); desenharPedidos();
     return paraNuvem(p).then(function (ok) {
       p.nuvem = ok ? 'enviado' : 'falhou'; guardarPedidos(); desenharPedidos();
-      if (ok) avisar('Pedido enviado para o Bookafé: ' + rotuloMesa(p.mesa) + ', ' + dinheiro(p.total) + '.');
-      else avisar('Não deu para enviar o pedido. Toque em "Tentar enviar de novo" ou envie pelo WhatsApp.', true);
+      if (ok) confirmar(p);
+      else avisar('Não deu para enviar o pedido. Toque em "Tentar enviar de novo".', true);
       return ok;
     });
   }
 
-  // atendente: busca os pedidos dos clientes. Entra na lista o que ainda não entrou, guarda, e só então apaga do banco.
+  // ----- painel: login -----
+  var sessao = null; // { idToken, expira, refresh, email } só existe depois do login; a senha nunca é guardada
+  var relogio = null;
+  function sessaoGuardada() { var s = ler(CH_SESSAO); return s && typeof s.refresh === 'string' && s.refresh ? s : null; }
+  function novaSessao(idToken, refresh, expiraEm, email) {
+    sessao = { idToken: idToken, refresh: refresh, expira: Date.now() + (Number(expiraEm) || 3600) * 1000 - 60000, email: email };
+    guardar(CH_SESSAO, { refresh: refresh, email: email }); // só o código de renovação, que não revela a senha
+  }
+  function entrar(email, senha) {
+    return chamar(comChave(NUVEM.auth + '/v1/accounts:signInWithPassword'), { metodo: 'POST', corpo: { email: email, password: senha, returnSecureToken: true } })
+      .then(function (r) {
+        if (r.ok && r.json && r.json.idToken) { novaSessao(r.json.idToken, r.json.refreshToken, r.json.expiresIn, r.json.email || email); return { ok: true }; }
+        var cod = r.json && r.json.error && r.json.error.message || '';
+        return { ok: false, msg: /TOO_MANY_ATTEMPTS/.test(cod) ? 'Muitas tentativas. Espere um pouco e tente de novo.'
+          : /INVALID_LOGIN|INVALID_PASSWORD|EMAIL_NOT_FOUND|INVALID_EMAIL|MISSING_PASSWORD/.test(cod) ? 'E-mail ou senha incorretos.'
+          : 'Não deu para entrar agora. Tente de novo.' };
+      }, function () { return { ok: false, msg: 'Sem internet. Confira a conexão e tente de novo.' }; });
+  }
+  // 'ok' | 'negada' (o código de renovação não vale mais: pedir login) | 'erro' (sem internet agora)
+  function renovar() {
+    var g = sessao || sessaoGuardada();
+    if (!g) return Promise.resolve('negada');
+    return chamar(comChave(NUVEM.tok + '/v1/token'), { metodo: 'POST', form: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(g.refresh) })
+      .then(function (r) {
+        if (r.ok && r.json && r.json.id_token) { novaSessao(r.json.id_token, r.json.refresh_token || g.refresh, r.json.expires_in, g.email); return 'ok'; }
+        return r.status >= 400 && r.status < 500 ? 'negada' : 'erro';
+      }, function () { return 'erro'; });
+  }
+  function tokenPronto() {
+    if (sessao && sessao.idToken && Date.now() < sessao.expira) return Promise.resolve(sessao.idToken);
+    return renovar().then(function (r) {
+      if (r === 'ok') return sessao.idToken;
+      if (r === 'negada') sair('Sua sessão acabou. Entre de novo.');
+      return null;
+    });
+  }
+  function mostrarLogin(msg) {
+    document.body.classList.add('bloqueado');
+    $('login').hidden = false; $('sair').hidden = true;
+    $('login-erro').hidden = !msg; $('login-erro').textContent = msg || '';
+    $('login-entrar').disabled = false;
+    $('login-email').focus();
+  }
+  function abrirPainel() {
+    document.body.classList.remove('bloqueado');
+    $('login').hidden = true; $('sair').hidden = false; $('login-senha').value = '';
+    iniciarBusca();
+  }
+  function sair(msg) {
+    sessao = null;
+    try { localStorage.removeItem(CH_SESSAO); } catch (e) { /* sem acesso: a sessão some ao fechar */ }
+    clearInterval(relogio); relogio = null;
+    mostrarLogin(typeof msg === 'string' ? msg : '');
+  }
+  function iniciarBusca() {
+    if (TESTE || relogio) return;
+    // navegador só libera o som depois do primeiro toque na tela
+    var prepararSom = function () {
+      try { var AC = window.AudioContext || window.webkitAudioContext; if (AC && !audioCtx) audioCtx = new AC(); if (audioCtx) audioCtx.resume(); } catch (e) { /* sem som */ }
+    };
+    document.addEventListener('pointerdown', prepararSom, { once: true });
+    document.addEventListener('keydown', prepararSom, { once: true });
+    buscarDaNuvem();
+    relogio = setInterval(buscarDaNuvem, 3000);
+  }
+  function iniciarPainel() {
+    document.body.classList.add('bloqueado'); $('login').hidden = false;
+    $('login-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var b = $('login-entrar');
+      b.disabled = true; $('login-erro').hidden = true;
+      entrar($('login-email').value.trim(), $('login-senha').value).then(function (r) {
+        b.disabled = false;
+        if (r.ok) abrirPainel();
+        else { $('login-erro').textContent = r.msg; $('login-erro').hidden = false; $('login-senha').value = ''; $('login-senha').focus(); }
+      });
+    });
+    $('sair').addEventListener('click', function () { sair(''); });
+    var g = sessaoGuardada();
+    if (!g) { mostrarLogin(''); return; }
+    sessao = { idToken: '', refresh: g.refresh, expira: 0, email: g.email };
+    renovar().then(function (r) { if (r === 'negada') sair('Sua sessão acabou. Entre de novo.'); else abrirPainel(); });
+  }
+
+  // ----- painel: pedidos -----
   var vistos = [];                 // ids que já entraram aqui (mesmo depois de "Limpar entregues"): não voltam
   var buscando = false, falhasSeguidas = 0, audioCtx = null;
   function carregarVistos() { var v = ler(CH_VISTOS); vistos = Array.isArray(v) ? v.filter(function (s) { return typeof s === 'string'; }) : []; }
@@ -214,12 +369,10 @@
   }
   function pedidoDaNuvem(id, v) {
     if (!v || typeof v !== 'object') return null;
-    // o banco devolve lista com números como chave às vezes como objeto: aceita os dois jeitos
-    if (v.itens && typeof v.itens === 'object' && !Array.isArray(v.itens)) v = Object.assign({}, v, { itens: Object.keys(v.itens).map(function (k) { return v.itens[k]; }) });
     if (!Array.isArray(v.itens) || !v.itens.length || v.itens.length > 60) return null;
     var mesa = typeof v.mesa === 'string' ? v.mesa : '';
     if (!(mesa === 'Balcão' || (/^\d{1,2}$/.test(mesa) && Number(mesa) >= 1))) return null;
-    var t = new Date(v.hora).getTime();
+    var t = new Date(v.criadoEm).getTime();
     if (isNaN(t)) return null;
     var itens = [];
     for (var i = 0; i < v.itens.length; i++) {
@@ -229,8 +382,8 @@
     }
     // relógio do celular adiantado: vale a hora em que chegou aqui
     var hora = t > Date.now() + 5 * 60000 ? new Date().toISOString() : new Date(t).toISOString();
-    return { id: id, mesa: mesa, hora: hora, itens: itens, obs: typeof v.obs === 'string' ? v.obs.slice(0, 200) : '',
-      total: totalDe(itens), status: 'aberto', entregueEm: '', novo: true };
+    return { id: id, numero: Number.isInteger(v.numero) && v.numero > 0 ? v.numero : 0, mesa: mesa, hora: hora, itens: itens,
+      obs: typeof v.obs === 'string' ? v.obs.slice(0, 200) : '', total: totalDe(itens), status: 'aberto', entregueEm: '', novo: true, daNuvem: true };
   }
   function estadoNuvem(conectado) {
     var e = $('nuvem-estado');
@@ -252,52 +405,56 @@
       });
     } catch (e) { /* sem som não atrapalha: o cartão aparece do mesmo jeito */ }
   }
-  function apagarDaNuvem(id) {
-    return fetch(NUVEM.base + '/' + encodeURIComponent(id) + '.json', { method: 'DELETE', signal: comLimite(10000) }).catch(function () { /* na próxima busca tenta de novo */ });
+  // muda o estado do pedido no Firestore: recebido | entregue | expirado | invalido (só o administrador logado pode)
+  function marcarNaNuvem(id, estado) {
+    if (!NUVEM || !sessao) return Promise.resolve(false);
+    return tokenPronto().then(function (tk) {
+      if (!tk) return false;
+      return chamar(comChave(NUVEM.fs + '/v1/' + DB + '/pedidos/' + encodeURIComponent(id) + '?updateMask.fieldPaths=estado'),
+        { metodo: 'PATCH', token: tk, corpo: { fields: { estado: { stringValue: estado } } } }).then(function (r) { return r.ok; });
+    }).catch(function () { return false; }); // na próxima busca tenta de novo
   }
   function buscarDaNuvem() {
-    if (!NUVEM || CLIENTE || buscando) return Promise.resolve(0);
+    if (!NUVEM || CLIENTE || buscando || !sessao) return Promise.resolve(0);
     buscando = true;
-    return fetch(NUVEM.base + '.json', { cache: 'no-store', signal: comLimite(10000) })
-      .then(function (r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
-      .then(function (dados) {
-        falhasSeguidas = 0; estadoNuvem(true);
-        var ids = dados && typeof dados === 'object' ? Object.keys(dados) : [];
-        var novos = [];
-        ids.forEach(function (id) {
-          if (achar(id) || vistos.indexOf(id) !== -1) return;
-          var v = dados[id];
-          if (!v || !(Date.now() - new Date(v.hora).getTime() < DOZE_HORAS)) return; // com mais de 12 h (ou sem hora) não entra
-          var p = pedidoDaNuvem(id, v);
-          if (p) novos.push(p);
-        });
-        var guardou = true;
-        if (novos.length) {
-          novos.forEach(function (p) { pedidos.push(p); });
-          guardou = guardarPedidos();
-          if (guardou) novos.forEach(function (p) { marcarVisto(p.id); });
-          desenharTudo();
-          bip();
-          avisar(novos.length === 1 ? 'Novo pedido: ' + rotuloMesa(novos[0].mesa) + ', ' + dinheiro(novos[0].total) + '.' : novos.length + ' pedidos novos.');
-        }
-        // sem gravar no aparelho não apaga do banco: o pedido continua lá para a próxima busca
-        if (!guardou) return novos.length;
-        return Promise.all(ids.map(apagarDaNuvem)).then(function () { return novos.length; });
-      })
-      .catch(function () { falhasSeguidas += 1; if (falhasSeguidas >= 2) estadoNuvem(false); return 0; })
-      .then(function (n) { buscando = false; return n; });
-  }
-
-  // ---------- WhatsApp (modo cliente) ----------
-  function mensagemWhatsApp(p) {
-    var linhas = ['Pedido Bookafé - ' + rotuloMesa(p.mesa)];
-    p.itens.forEach(function (l) { linhas.push(l.qtd + 'x ' + nomeLinha(l) + ' - ' + dinheiro(l.centavos * l.qtd)); });
-    if (p.obs) linhas.push('Obs.: ' + p.obs);
-    linhas.push('Total: ' + dinheiro(p.total));
-    return linhas.join('\n');
-  }
-  function abrirWhatsApp(p) {
-    window.open('https://wa.me/' + WHATSAPP + '?text=' + encodeURIComponent(mensagemWhatsApp(p)), '_blank', 'noopener');
+    return tokenPronto().then(function (tk) {
+      if (!tk) throw new Error('sem sessão');
+      return chamar(comChave(NUVEM.fs + '/v1/' + DB + ':runQuery'), { metodo: 'POST', token: tk, corpo: { structuredQuery: {
+        from: [{ collectionId: 'pedidos' }],
+        where: { fieldFilter: { field: { fieldPath: 'estado' }, op: 'EQUAL', value: { stringValue: 'novo' } } },
+        limit: 100
+      } } });
+    }).then(function (r) {
+      if (r.status === 403) { sair('Esta conta não tem acesso ao painel de pedidos.'); throw new Error('negado'); }
+      if (r.status === 401 && sessao) sessao.expira = 0; // o código venceu antes da hora: renova na próxima
+      if (!r.ok || !Array.isArray(r.json)) throw new Error('http ' + r.status);
+      falhasSeguidas = 0; estadoNuvem(true);
+      var novos = [], paraMarcar = [];
+      r.json.forEach(function (x) {
+        var d = x && x.document;
+        if (!d || typeof d.name !== 'string') return;
+        var id = d.name.split('/').pop();
+        if (achar(id) || vistos.indexOf(id) !== -1) { paraMarcar.push([id, 'recebido']); return; } // já está aqui: só faltou marcar
+        var v = {};
+        Object.keys(d.fields || {}).forEach(function (k) { v[k] = deFs(d.fields[k]); });
+        if (!(Date.now() - new Date(v.criadoEm).getTime() < DOZE_HORAS)) { paraMarcar.push([id, 'expirado']); return; } // com mais de 12 h (ou sem hora) não entra
+        var p = pedidoDaNuvem(id, v);
+        if (p) novos.push(p); else paraMarcar.push([id, 'invalido']);
+      });
+      var guardou = true;
+      if (novos.length) {
+        novos.forEach(function (p) { pedidos.push(p); });
+        guardou = guardarPedidos();
+        if (guardou) novos.forEach(function (p) { marcarVisto(p.id); paraMarcar.push([p.id, 'recebido']); });
+        desenharTudo();
+        bip();
+        avisar(novos.length === 1 ? 'Novo pedido: ' + rotuloMesa(novos[0].mesa) + ', ' + dinheiro(novos[0].total) + '.' : novos.length + ' pedidos novos.');
+      }
+      return Promise.all(paraMarcar.map(function (m) { return marcarNaNuvem(m[0], m[1]); })).then(function () { return novos.length; });
+    }).catch(function (e) {
+      if (e && e.message === 'negado') return 0;
+      falhasSeguidas += 1; if (falhasSeguidas >= 2) estadoNuvem(false); return 0;
+    }).then(function (n) { buscando = false; return n; });
   }
 
   // ---------- lista de pedidos ----------
@@ -306,11 +463,13 @@
     var p = achar(id); if (!p) return;
     p.status = 'entregue'; p.entregueEm = new Date().toISOString();
     guardarPedidos(); desenharPedidos();
+    if (p.daNuvem) marcarNaNuvem(p.id, 'entregue');
   }
   function voltarParaAbertos(id) {
     var p = achar(id); if (!p) return;
     p.status = 'aberto'; p.entregueEm = '';
     guardarPedidos(); desenharPedidos();
+    if (p.daNuvem) marcarNaNuvem(p.id, 'recebido');
   }
   function limparEntregues() {
     pedidos = pedidos.filter(function (p) { return p.status !== 'entregue'; });
@@ -431,11 +590,12 @@
     });
     var marcaNovo = !!p.novo && !CLIENTE;
     var situacao = CLIENTE && p.nuvem
-      ? { enviando: 'Enviando o pedido...', enviado: 'Pedido enviado para o Bookafé.', falhou: 'Pedido NÃO enviado: sem internet ou o servidor não respondeu.' }[p.nuvem]
+      ? { enviando: 'Enviando o pedido...', enviado: 'Pedido recebido pelo Bookafé.', falhou: 'Pedido NÃO enviado: sem internet ou o servidor não respondeu.' }[p.nuvem]
       : '';
     var art = el('article', { cls: 'cartao ' + (aberto ? 'aberto' : 'entregue') + (marcaNovo ? ' novo' : ''), 'data-id': p.id }, [
       el('div', { cls: 'cima' }, [
         el('span', { cls: 'mesa', text: rotuloMesa(p.mesa) }),
+        p.numero ? el('span', { cls: 'numero', text: 'Pedido nº ' + p.numero }) : null,
         marcaNovo ? el('span', { cls: 'novo-etq', text: 'NOVO' }) : null,
         el('span', { cls: 'hora', text: aberto ? hhmm(p.hora) + ' · ' + haQuanto(p.hora) : 'pedido ' + hhmm(p.hora) + ' · entregue ' + hhmm(p.entregueEm || p.hora) })
       ]),
@@ -447,7 +607,7 @@
         ? el('button', { type: 'button', cls: 'principal', text: 'Tentar enviar de novo', on: { click: function () { mandarParaNuvem(p); } } })
         : null,
       CLIENTE
-        ? el('button', { type: 'button', cls: 'secundario zap', text: 'Enviar de novo pelo WhatsApp', on: { click: function () { abrirWhatsApp(p); } } })
+        ? null
         : aberto
         ? el('button', { type: 'button', cls: 'principal', text: 'Entregue', 'aria-label': 'Marcar como entregue: ' + rotuloMesa(p.mesa), on: { click: function () { entregar(p.id); } } })
         : el('button', { type: 'button', cls: 'secundario', text: 'Voltar para abertos', 'aria-label': 'Voltar para abertos: ' + rotuloMesa(p.mesa), on: { click: function () { voltarParaAbertos(p.id); } } }),
@@ -559,8 +719,7 @@
     var p = enviar();
     if (!p) return;
     if (CLIENTE) {
-      // com o banco configurado o pedido vai para o notebook; o WhatsApp fica só como segunda via ("Enviar de novo pelo WhatsApp")
-      if (NUVEM) mandarParaNuvem(p); else abrirWhatsApp(p);
+      mandarParaNuvem(p);
       mostrarAba('pedidos'); return;
     }
     // no PC volta para a busca; no celular só sobe a tela (focar a busca abriria o teclado)
@@ -590,7 +749,7 @@
 
   if (CLIENTE) {
     document.body.classList.add('cliente');
-    $('enviar').textContent = NUVEM ? 'Enviar pedido' : 'Enviar pedido pelo WhatsApp';
+    $('enviar').textContent = 'Enviar pedido';
     $('titulo-abertos').textContent = 'Seus pedidos';
     $('sem-abertos').textContent = 'Nenhum pedido enviado ainda.';
     $('pix-dica').textContent = 'No app do banco: Pix, depois "Pix Copia e Cola". Confira o nome e o valor antes de confirmar.';
@@ -599,22 +758,15 @@
   desenharCardapio();
   desenharTudo();
 
-  // atendente com o banco configurado: busca os pedidos dos clientes a cada 3 s (o autoteste chama buscarDaNuvem sozinho)
-  if (NUVEM && !CLIENTE && !TESTE) {
-    // navegador só libera o som depois do primeiro toque na tela
-    var prepararSom = function () {
-      try { var AC = window.AudioContext || window.webkitAudioContext; if (AC && !audioCtx) audioCtx = new AC(); if (audioCtx) audioCtx.resume(); } catch (e) { /* sem som */ }
-    };
-    document.addEventListener('pointerdown', prepararSom, { once: true });
-    document.addEventListener('keydown', prepararSom, { once: true });
-    buscarDaNuvem();
-    setInterval(buscarDaNuvem, 3000);
-  }
+  // confirmação do pedido no celular do cliente
+  $('recebido-ok').addEventListener('click', function () { $('recebido').close(); });
+  // painel do atendente com os pedidos pela internet ligados: só abre depois do login (a busca de 3 em 3 s começa nele)
+  if (NUVEM && !CLIENTE) iniciarPainel();
   if (TESTE) {
     window.__nuvem = {
       ligada: !!NUVEM, buscar: buscarDaNuvem,
       pedidos: function () { return pedidos; }, vistos: function () { return vistos; },
-      entregar: entregar, limparEntregues: limparEntregues, zerarPedidos: function () { pedidos = []; vistos = []; localStorage.removeItem(CH_VISTOS); guardarPedidos(); desenharTudo(); }
+      entregar: entregar, limparEntregues: limparEntregues, sessao: function () { return sessao; }, zerarPedidos: function () { pedidos = []; vistos = []; localStorage.removeItem(CH_VISTOS); guardarPedidos(); desenharTudo(); }
     };
   }
 
@@ -720,7 +872,9 @@
       ok('Pix: sem valor ou com chave errada não gera código', PQ.codigoPix(0) === '' && PQ.codigoPix(12.5) === '' && PQ.codigoPix(1000, { chave: '18716420000135', nome: 'BOMFIM GARCIA LTDA', cidade: 'NHANDEARA' }) === '' && PQ.codigoPix(1000, { chave: window.PIX.chave, nome: '', cidade: 'NHANDEARA' }) === '');
       ok('Pix: código sem valor (cardápio de fora) igual ao calculado por fora', PQ.codigoPix(null) === '00020126360014br.gov.bcb.pix0114187164200001345204000053039865802BR5918BOMFIM GARCIA LTDA6009NHANDEARA62070503***6304B613');
       ok('QR Code da mesa: o endereço diz a mesa', mesaDaUrl('?mesa=3') === '3' && mesaDaUrl('?x=1&mesa=12') === '12' && mesaDaUrl('?mesa=balcao') === 'Balcão' && mesaDaUrl('?mesa=0') === '' && mesaDaUrl('?mesa=abc') === '' && mesaDaUrl('?mesa=100') === '' && mesaDaUrl('?mesa=%E0%A4%A') === '' && mesaDaUrl('') === '');
-      ok('WhatsApp: mensagem do pedido com mesa, itens, observação e total', mensagemWhatsApp(p1) === 'Pedido Bookafé - Mesa 3\n2x Ice Ninho - R$ 30,00\n1x Café coado (P) - R$ 3,50\n1x Café coado (G) - R$ 4,50\nObs.: sem açúcar\nTotal: R$ 38,00');
+      var tipado = paraFs({ a: [1, 'x', { b: true }], c: 2450 });
+      ok('Firestore: valores de ida e volta (texto, número, lista, mapa)', JSON.stringify(deFs(tipado)) === JSON.stringify({ a: [1, 'x', { b: true }], c: 2450 }) && tipado.mapValue.fields.c.integerValue === '2450');
+      ok('Sem WhatsApp: nenhum botão nem texto de WhatsApp na tela', typeof window.abrirWhatsApp === 'undefined' && document.body.innerHTML.toLowerCase().indexOf('whatsapp') === -1);
       var mq = PQ.matrizQR(PQ.codigoPix(3450));
       ok('Pix: QR Code de 49 x 49 com os três cantos', mq && mq.length === 49 && mq.every(function (l) { return l.length === 49; }) && mq[3][3] && mq[3][45] && mq[45][3] && !mq[1][1] && mq[0][0] && !mq[7][7] && mq[41][8]);
       var botaoPix = $('abertos').querySelector('[data-id="' + p3.id + '"] .pix');
