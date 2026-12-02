@@ -1,6 +1,7 @@
 // Pedido na mesa (cardápio de DENTRO do Bookafé).
 // O atendente escolhe a mesa, marca os itens e envia; o pedido vai para a lista "Pedidos".
-// Tudo fica guardado neste PC (localStorage do programa). Não usa internet.
+// Tudo fica guardado neste PC (localStorage do programa). A internet só é usada para o pedido do cliente chegar (nuvem-dados.js).
+// "Cobrar no Pix" mostra o QR Code com o total do pedido (pix-dados.js e pix-qrcode.js); não confere pagamento.
 (function () {
   'use strict';
 
@@ -14,13 +15,49 @@
   var MENU = window.CARDAPIO || [];
   var MESAS = 12;
   var QTD_MAX = 99;
+  var WHATSAPP = '5517981131409'; // o mesmo número do cardápio de fora
+
+  // Pedidos pela internet (nuvem-dados.js): o cliente grava o pedido num banco online (Firebase Realtime Database,
+  // só HTTP, sem biblioteca) e o app do atendente busca de lá a cada 3 s. Sem endereço configurado: tudo como antes (WhatsApp).
+  var LOCAL = location.protocol === 'file:' || ['localhost', '127.0.0.1', '[::1]'].indexOf(location.hostname) !== -1;
+  var CH_VISTOS = 'bookafe-mesa-vistos-v1' + SUFIXO;
+  var DOZE_HORAS = 12 * 3600000;
+  function configNuvem() {
+    var c = window.NUVEM || {};
+    var url = String(c.url || ''), segredo = String(c.segredo || '');
+    if (LOCAL) { // só no PC ou em servidor local: o autoteste aponta para um servidor de mentira
+      var qu = /[?&]nuvem=([^&#]*)/.exec(location.search), qs = /[?&]segredo=([^&#]*)/.exec(location.search);
+      try { if (qu) url = decodeURIComponent(qu[1]); if (qs) segredo = decodeURIComponent(qs[1]); } catch (e) { /* fica o da configuração */ }
+    }
+    var urlBoa = /^https:\/\/[^\s\/]+/i.test(url) || (LOCAL && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(url));
+    if (!urlBoa || !/^[A-Za-z0-9_-]{12,}$/.test(segredo)) return null;
+    return { base: url.replace(/\/+$/, '') + '/pedidos/' + segredo };
+  }
+  var NUVEM = configNuvem();
+
+  // QR Code da mesa: o endereço vem com ?mesa=3 (ou ?mesa=balcao). Aí quem usa é o CLIENTE, no celular dele:
+  // a mesa já vem escolhida, o pedido vai pelo WhatsApp do Bookafé e o Pix é pago no próprio app.
+  // Sem ?mesa= continua sendo a tela do atendente (programa de PC).
+  function mesaDaUrl(busca) {
+    var m = /[?&]mesa=([^&#]*)/.exec(busca || '');
+    if (!m) return '';
+    var v = '';
+    try { v = decodeURIComponent(m[1]).trim().toLowerCase(); } catch (e) { return ''; }
+    if (v === 'balcao' || v === 'balcão') return 'Balcão';
+    return /^\d{1,2}$/.test(v) && Number(v) >= 1 ? String(Number(v)) : '';
+  }
+  var MESA_FIXA = TESTE ? '' : mesaDaUrl(location.search);
+  var CLIENTE = MESA_FIXA !== '';
   var $ = function (id) { return document.getElementById(id); };
 
   var pedidos = [];              // enviados: abertos e entregues
   var rascunho = novoRascunho(); // pedido que está sendo anotado
   var falhouGravar = false;
+  // o botão do Pix só aparece se a chave, o nome e a cidade de pix-dados.js estiverem certos
+  var PIX_OK = !!(window.PixQR && window.PixQR.dadosValidos(window.PIX));
+  var codigoPixAtual = '';
 
-  function novoRascunho() { return { mesa: '', itens: [], obs: '' }; }
+  function novoRascunho() { return { mesa: MESA_FIXA, itens: [], obs: '' }; }
 
   // ---------- utilidades ----------
   function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -94,13 +131,17 @@
   function carregar() {
     var p = ler(CH_PEDIDOS);
     pedidos = Array.isArray(p) ? p.filter(pedidoValido) : [];
+    // no celular do cliente, "enviando" que ficou para trás (a página fechou no meio) conta como não enviado
+    if (CLIENTE) pedidos.forEach(function (x) { if (x.nuvem === 'enviando') x.nuvem = 'falhou'; });
+    carregarVistos();
     var r = ler(CH_RASCUNHO);
     rascunho = r && Array.isArray(r.itens)
       ? { mesa: String(r.mesa || ''), itens: r.itens.filter(linhaValida), obs: String(r.obs || '').slice(0, 200) }
       : novoRascunho();
+    if (CLIENTE) rascunho.mesa = MESA_FIXA; // a mesa é a do QR Code, não a que ficou guardada
   }
   function guardarRascunho() { guardar(CH_RASCUNHO, rascunho); }
-  function guardarPedidos() { guardar(CH_PEDIDOS, pedidos); }
+  function guardarPedidos() { return guardar(CH_PEDIDOS, pedidos); }
 
   // ---------- pedido em andamento ----------
   function adicionar(nome, tam, centavos) {
@@ -138,8 +179,125 @@
     rascunho = novoRascunho();
     guardarRascunho();
     desenharTudo();
-    avisar('Pedido enviado: ' + rotuloMesa(p.mesa) + ', ' + dinheiro(p.total) + '.');
+    // no celular do cliente com internet, o aviso vem depois que o banco confirma
+    if (!(CLIENTE && NUVEM)) avisar('Pedido enviado: ' + rotuloMesa(p.mesa) + ', ' + dinheiro(p.total) + '.');
     return p;
+  }
+
+  // ---------- pedidos pela internet ----------
+  function comLimite(ms) { return typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined; }
+  // cliente: grava o pedido no banco (create-only pelas regras). Devolve uma promessa de true/false.
+  function paraNuvem(p) {
+    var corpo = { id: p.id, mesa: p.mesa, hora: p.hora, itens: p.itens, obs: p.obs, total: p.total };
+    return fetch(NUVEM.base + '/' + encodeURIComponent(p.id) + '.json', { method: 'PUT', body: JSON.stringify(corpo), signal: comLimite(10000) })
+      .then(function (r) { return r.ok; }, function () { return false; });
+  }
+  function mandarParaNuvem(p) {
+    p.nuvem = 'enviando'; guardarPedidos(); desenharPedidos();
+    return paraNuvem(p).then(function (ok) {
+      p.nuvem = ok ? 'enviado' : 'falhou'; guardarPedidos(); desenharPedidos();
+      if (ok) avisar('Pedido enviado para o Bookafé: ' + rotuloMesa(p.mesa) + ', ' + dinheiro(p.total) + '.');
+      else avisar('Não deu para enviar o pedido. Toque em "Tentar enviar de novo" ou envie pelo WhatsApp.', true);
+      return ok;
+    });
+  }
+
+  // atendente: busca os pedidos dos clientes. Entra na lista o que ainda não entrou, guarda, e só então apaga do banco.
+  var vistos = [];                 // ids que já entraram aqui (mesmo depois de "Limpar entregues"): não voltam
+  var buscando = false, falhasSeguidas = 0, audioCtx = null;
+  function carregarVistos() { var v = ler(CH_VISTOS); vistos = Array.isArray(v) ? v.filter(function (s) { return typeof s === 'string'; }) : []; }
+  function marcarVisto(id) {
+    if (vistos.indexOf(id) !== -1) return;
+    vistos.push(id);
+    if (vistos.length > 500) vistos = vistos.slice(-500);
+    guardar(CH_VISTOS, vistos);
+  }
+  function pedidoDaNuvem(id, v) {
+    if (!v || typeof v !== 'object') return null;
+    // o banco devolve lista com números como chave às vezes como objeto: aceita os dois jeitos
+    if (v.itens && typeof v.itens === 'object' && !Array.isArray(v.itens)) v = Object.assign({}, v, { itens: Object.keys(v.itens).map(function (k) { return v.itens[k]; }) });
+    if (!Array.isArray(v.itens) || !v.itens.length || v.itens.length > 60) return null;
+    var mesa = typeof v.mesa === 'string' ? v.mesa : '';
+    if (!(mesa === 'Balcão' || (/^\d{1,2}$/.test(mesa) && Number(mesa) >= 1))) return null;
+    var t = new Date(v.hora).getTime();
+    if (isNaN(t)) return null;
+    var itens = [];
+    for (var i = 0; i < v.itens.length; i++) {
+      var l = v.itens[i];
+      if (!linhaValida(l) || l.nome.length > 80 || l.tam.length > 10 || l.centavos > 1000000 || l.qtd > QTD_MAX) return null;
+      itens.push({ nome: l.nome, tam: l.tam, centavos: l.centavos, qtd: l.qtd });
+    }
+    // relógio do celular adiantado: vale a hora em que chegou aqui
+    var hora = t > Date.now() + 5 * 60000 ? new Date().toISOString() : new Date(t).toISOString();
+    return { id: id, mesa: mesa, hora: hora, itens: itens, obs: typeof v.obs === 'string' ? v.obs.slice(0, 200) : '',
+      total: totalDe(itens), status: 'aberto', entregueEm: '', novo: true };
+  }
+  function estadoNuvem(conectado) {
+    var e = $('nuvem-estado');
+    if (!e) return;
+    e.hidden = false;
+    e.className = conectado ? 'ok' : 'erro';
+    e.textContent = conectado ? 'Pedidos dos clientes: conectado' : 'Sem conexão com os pedidos dos clientes';
+  }
+  function bip() {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioCtx) audioCtx = new AC();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      [0, 0.22].forEach(function (d) {
+        var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.frequency.value = 880; g.gain.value = 0.15; o.connect(g); g.connect(audioCtx.destination);
+        o.start(audioCtx.currentTime + d); o.stop(audioCtx.currentTime + d + 0.15);
+      });
+    } catch (e) { /* sem som não atrapalha: o cartão aparece do mesmo jeito */ }
+  }
+  function apagarDaNuvem(id) {
+    return fetch(NUVEM.base + '/' + encodeURIComponent(id) + '.json', { method: 'DELETE', signal: comLimite(10000) }).catch(function () { /* na próxima busca tenta de novo */ });
+  }
+  function buscarDaNuvem() {
+    if (!NUVEM || CLIENTE || buscando) return Promise.resolve(0);
+    buscando = true;
+    return fetch(NUVEM.base + '.json', { cache: 'no-store', signal: comLimite(10000) })
+      .then(function (r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+      .then(function (dados) {
+        falhasSeguidas = 0; estadoNuvem(true);
+        var ids = dados && typeof dados === 'object' ? Object.keys(dados) : [];
+        var novos = [];
+        ids.forEach(function (id) {
+          if (achar(id) || vistos.indexOf(id) !== -1) return;
+          var v = dados[id];
+          if (!v || !(Date.now() - new Date(v.hora).getTime() < DOZE_HORAS)) return; // com mais de 12 h (ou sem hora) não entra
+          var p = pedidoDaNuvem(id, v);
+          if (p) novos.push(p);
+        });
+        var guardou = true;
+        if (novos.length) {
+          novos.forEach(function (p) { pedidos.push(p); });
+          guardou = guardarPedidos();
+          if (guardou) novos.forEach(function (p) { marcarVisto(p.id); });
+          desenharTudo();
+          bip();
+          avisar(novos.length === 1 ? 'Novo pedido: ' + rotuloMesa(novos[0].mesa) + ', ' + dinheiro(novos[0].total) + '.' : novos.length + ' pedidos novos.');
+        }
+        // sem gravar no aparelho não apaga do banco: o pedido continua lá para a próxima busca
+        if (!guardou) return novos.length;
+        return Promise.all(ids.map(apagarDaNuvem)).then(function () { return novos.length; });
+      })
+      .catch(function () { falhasSeguidas += 1; if (falhasSeguidas >= 2) estadoNuvem(false); return 0; })
+      .then(function (n) { buscando = false; return n; });
+  }
+
+  // ---------- WhatsApp (modo cliente) ----------
+  function mensagemWhatsApp(p) {
+    var linhas = ['Pedido Bookafé - ' + rotuloMesa(p.mesa)];
+    p.itens.forEach(function (l) { linhas.push(l.qtd + 'x ' + nomeLinha(l) + ' - ' + dinheiro(l.centavos * l.qtd)); });
+    if (p.obs) linhas.push('Obs.: ' + p.obs);
+    linhas.push('Total: ' + dinheiro(p.total));
+    return linhas.join('\n');
+  }
+  function abrirWhatsApp(p) {
+    window.open('https://wa.me/' + WHATSAPP + '?text=' + encodeURIComponent(mensagemWhatsApp(p)), '_blank', 'noopener');
   }
 
   // ---------- lista de pedidos ----------
@@ -271,23 +429,90 @@
         el('span', { text: dinheiro(l.centavos * l.qtd) })
       ]));
     });
-    return el('article', { cls: 'cartao ' + (aberto ? 'aberto' : 'entregue'), 'data-id': p.id }, [
+    var marcaNovo = !!p.novo && !CLIENTE;
+    var situacao = CLIENTE && p.nuvem
+      ? { enviando: 'Enviando o pedido...', enviado: 'Pedido enviado para o Bookafé.', falhou: 'Pedido NÃO enviado: sem internet ou o servidor não respondeu.' }[p.nuvem]
+      : '';
+    var art = el('article', { cls: 'cartao ' + (aberto ? 'aberto' : 'entregue') + (marcaNovo ? ' novo' : ''), 'data-id': p.id }, [
       el('div', { cls: 'cima' }, [
         el('span', { cls: 'mesa', text: rotuloMesa(p.mesa) }),
+        marcaNovo ? el('span', { cls: 'novo-etq', text: 'NOVO' }) : null,
         el('span', { cls: 'hora', text: aberto ? hhmm(p.hora) + ' · ' + haQuanto(p.hora) : 'pedido ' + hhmm(p.hora) + ' · entregue ' + hhmm(p.entregueEm || p.hora) })
       ]),
       lista,
       p.obs ? el('div', { cls: 'nota', text: 'Obs.: ' + p.obs }) : null,
       el('div', { cls: 'soma' }, [el('span', { text: 'Total' }), el('span', { text: dinheiro(p.total) })]),
-      aberto
+      situacao ? el('div', { cls: 'nota situacao ' + p.nuvem, text: situacao }) : null,
+      CLIENTE && p.nuvem === 'falhou'
+        ? el('button', { type: 'button', cls: 'principal', text: 'Tentar enviar de novo', on: { click: function () { mandarParaNuvem(p); } } })
+        : null,
+      CLIENTE
+        ? el('button', { type: 'button', cls: 'secundario zap', text: 'Enviar de novo pelo WhatsApp', on: { click: function () { abrirWhatsApp(p); } } })
+        : aberto
         ? el('button', { type: 'button', cls: 'principal', text: 'Entregue', 'aria-label': 'Marcar como entregue: ' + rotuloMesa(p.mesa), on: { click: function () { entregar(p.id); } } })
-        : el('button', { type: 'button', cls: 'secundario', text: 'Voltar para abertos', 'aria-label': 'Voltar para abertos: ' + rotuloMesa(p.mesa), on: { click: function () { voltarParaAbertos(p.id); } } })
+        : el('button', { type: 'button', cls: 'secundario', text: 'Voltar para abertos', 'aria-label': 'Voltar para abertos: ' + rotuloMesa(p.mesa), on: { click: function () { voltarParaAbertos(p.id); } } }),
+      PIX_OK
+        ? el('button', { type: 'button', cls: (CLIENTE ? 'principal' : 'secundario') + ' pix', text: CLIENTE ? 'Pagar com Pix' : 'Cobrar no Pix', 'aria-label': (CLIENTE ? 'Pagar com Pix: ' : 'Cobrar no Pix: ') + rotuloMesa(p.mesa) + ', ' + dinheiro(p.total), on: { click: function () { abrirPix(p); } } })
+        : null
     ]);
+    // tocar no cartão tira a marca "Novo"
+    if (marcaNovo) art.addEventListener('click', function () { if (p.novo) { p.novo = false; guardarPedidos(); desenharPedidos(); } });
+    return art;
+  }
+
+  // ---------- Pix ----------
+  function desenhoQR(matriz) {
+    var NS = 'http://www.w3.org/2000/svg', n = matriz.length, borda = 4, d = '';
+    matriz.forEach(function (linha, y) {
+      linha.forEach(function (escuro, x) { if (escuro) d += 'M' + (x + borda) + ' ' + (y + borda) + 'h1v1h-1z'; });
+    });
+    var svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 ' + (n + 2 * borda) + ' ' + (n + 2 * borda));
+    svg.setAttribute('shape-rendering', 'crispEdges');
+    var caminho = document.createElementNS(NS, 'path');
+    caminho.setAttribute('d', d);
+    caminho.setAttribute('fill', '#000');
+    svg.appendChild(caminho);
+    return svg;
+  }
+  function abrirPix(p) {
+    var codigo = PIX_OK ? window.PixQR.codigoPix(p.total) : '';
+    var matriz = codigo ? window.PixQR.matrizQR(codigo) : null;
+    if (!matriz) { avisar('Não deu para montar o Pix deste pedido.', true); return; }
+    codigoPixAtual = codigo;
+    $('pix-titulo').textContent = 'Pix · ' + rotuloMesa(p.mesa);
+    $('pix-valor').textContent = dinheiro(p.total);
+    $('pix-quem').textContent = window.PIX.nome + ' · CNPJ ' + window.PixQR.cnpjFormatado(window.PIX.chave);
+    var caixa = $('pix-qr');
+    caixa.textContent = '';
+    caixa.appendChild(desenhoQR(matriz));
+    $('pix-copiar').textContent = 'Copiar código Pix';
+    if (!$('pix').open) $('pix').showModal();
+  }
+  function copiarPix() {
+    var b = $('pix-copiar');
+    function deu() { b.textContent = 'Código copiado'; }
+    function naoDeu() { b.textContent = 'Não deu para copiar'; }
+    function jeitoAntigo() {
+      var t = el('textarea', { readonly: '' });
+      t.value = codigoPixAtual;
+      $('pix').appendChild(t);
+      t.select();
+      var certo = false;
+      try { certo = document.execCommand('copy'); } catch (e) { certo = false; }
+      t.remove();
+      if (certo) deu(); else naoDeu();
+    }
+    if (!codigoPixAtual) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(codigoPixAtual).then(deu, jeitoAntigo);
+    else jeitoAntigo();
   }
   function desenharPedidos() {
-    var abertos = pedidos.filter(function (p) { return p.status === 'aberto'; })
+    // no celular do cliente só aparecem os pedidos das últimas 12 horas (os de outro dia não interessam)
+    var lista = CLIENTE ? pedidos.filter(function (p) { return Date.now() - new Date(p.hora).getTime() < 12 * 3600000; }) : pedidos;
+    var abertos = lista.filter(function (p) { return p.status === 'aberto'; })
       .sort(function (a, b) { return new Date(a.hora) - new Date(b.hora); });           // mais antigo primeiro
-    var entregues = pedidos.filter(function (p) { return p.status === 'entregue'; })
+    var entregues = lista.filter(function (p) { return p.status === 'entregue'; })
       .sort(function (a, b) { return new Date(b.entregueEm || b.hora) - new Date(a.entregueEm || a.hora); }); // último entregue primeiro
     var ca = $('abertos'), ce = $('entregues');
     ca.textContent = ''; ce.textContent = '';
@@ -331,7 +556,13 @@
   $('busca').addEventListener('input', filtrar);
   $('obs').addEventListener('input', function () { rascunho.obs = $('obs').value.slice(0, 200); guardarRascunho(); });
   $('enviar').addEventListener('click', function () {
-    if (!enviar()) return;
+    var p = enviar();
+    if (!p) return;
+    if (CLIENTE) {
+      // com o banco configurado o pedido vai para o notebook; o WhatsApp fica só como segunda via ("Enviar de novo pelo WhatsApp")
+      if (NUVEM) mandarParaNuvem(p); else abrirWhatsApp(p);
+      mostrarAba('pedidos'); return;
+    }
     // no PC volta para a busca; no celular só sobe a tela (focar a busca abriria o teclado)
     if (getComputedStyle($('barra-pedido')).display === 'none') $('busca').focus();
     else document.querySelector('.cardapio').scrollIntoView({ block: 'start' });
@@ -346,6 +577,8 @@
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
     navigator.serviceWorker.register('sw.js').catch(function (e) { console.warn('Sem cópia para usar sem internet:', e && e.message || e); });
   }
+  $('pix-copiar').addEventListener('click', copiarPix);
+  $('pix-fechar').addEventListener('click', function () { $('pix').close(); });
   doisToques($('limpar'), 'Limpar pedido',
     function () { return rascunho.itens.length > 0 || rascunho.mesa !== '' || rascunho.obs !== ''; },
     limparRascunho);
@@ -355,9 +588,35 @@
   // "há X min" anda sozinho enquanto a lista está na tela
   setInterval(function () { if (!$('tela-pedidos').hidden) desenharPedidos(); }, 30000);
 
+  if (CLIENTE) {
+    document.body.classList.add('cliente');
+    $('enviar').textContent = NUVEM ? 'Enviar pedido' : 'Enviar pedido pelo WhatsApp';
+    $('titulo-abertos').textContent = 'Seus pedidos';
+    $('sem-abertos').textContent = 'Nenhum pedido enviado ainda.';
+    $('pix-dica').textContent = 'No app do banco: Pix, depois "Pix Copia e Cola". Confira o nome e o valor antes de confirmar.';
+  }
   carregar();
   desenharCardapio();
   desenharTudo();
+
+  // atendente com o banco configurado: busca os pedidos dos clientes a cada 3 s (o autoteste chama buscarDaNuvem sozinho)
+  if (NUVEM && !CLIENTE && !TESTE) {
+    // navegador só libera o som depois do primeiro toque na tela
+    var prepararSom = function () {
+      try { var AC = window.AudioContext || window.webkitAudioContext; if (AC && !audioCtx) audioCtx = new AC(); if (audioCtx) audioCtx.resume(); } catch (e) { /* sem som */ }
+    };
+    document.addEventListener('pointerdown', prepararSom, { once: true });
+    document.addEventListener('keydown', prepararSom, { once: true });
+    buscarDaNuvem();
+    setInterval(buscarDaNuvem, 3000);
+  }
+  if (TESTE) {
+    window.__nuvem = {
+      ligada: !!NUVEM, buscar: buscarDaNuvem,
+      pedidos: function () { return pedidos; }, vistos: function () { return vistos; },
+      entregar: entregar, limparEntregues: limparEntregues, zerarPedidos: function () { pedidos = []; vistos = []; localStorage.removeItem(CH_VISTOS); guardarPedidos(); desenharTudo(); }
+    };
+  }
 
   // ---------- autoteste (?teste) ----------
   if (TESTE) autoteste();
@@ -381,9 +640,9 @@
     try {
       zerar();
       var n = MENU.reduce(function (s, g) { return s + g.itens.length; }, 0);
-      ok('cardápio: 6 grupos e 26 itens', MENU.length === 6 && n === 26);
+      ok('cardápio: 19 grupos e 116 itens', MENU.length === 19 && n === 116);
       ok('cardápio: todo preço é inteiro em centavos', MENU.every(function (g) { return g.itens.every(function (i) { return i.precos.length && i.precos.every(function (p) { return Number.isInteger(p.centavos) && p.centavos > 0; }); }); }));
-      ok('tela mostra os 26 itens', document.querySelectorAll('#lista-cardapio .item').length === 26);
+      ok('tela mostra os 116 itens', document.querySelectorAll('#lista-cardapio .item').length === 116);
       ok('dinheiro em reais', dinheiro(1500) === 'R$ 15,00' && dinheiro(350) === 'R$ 3,50' && dinheiro(1690) === 'R$ 16,90');
 
       botaoItem('Ice Ninho', '').click(); botaoItem('Ice Ninho', '').click();
@@ -452,6 +711,23 @@
       $('obs').value = '<img src=x onerror=alert(1)>'; $('obs').dispatchEvent(new Event('input'));
       var p3 = enviar();
       ok('observação aparece como texto, não como código', p3 && $('abertos').querySelector('img') === null && $('abertos').textContent.indexOf('<img src=x') !== -1);
+
+      // Pix: código "copia e cola" conferido contra um código calculado por fora (specs/002-pix-qr-code/conferir-qr.py)
+      var PQ = window.PixQR;
+      ok('Pix: verificador CRC16 bate com o exemplo conhecido', PQ.crc16('123456789') === 0x29B1);
+      ok('Pix: CNPJ do recebedor é válido e sai formatado', PQ.cnpjValido(window.PIX.chave) && !PQ.cnpjValido('18716420000135') && PQ.cnpjFormatado(window.PIX.chave) === '18.716.420/0001-34');
+      ok('Pix: código de R$ 34,50 igual ao calculado por fora', PQ.codigoPix(3450) === '00020126360014br.gov.bcb.pix011418716420000134520400005303986540534.505802BR5918BOMFIM GARCIA LTDA6009NHANDEARA62070503***6304F995');
+      ok('Pix: sem valor ou com chave errada não gera código', PQ.codigoPix(0) === '' && PQ.codigoPix(12.5) === '' && PQ.codigoPix(1000, { chave: '18716420000135', nome: 'BOMFIM GARCIA LTDA', cidade: 'NHANDEARA' }) === '' && PQ.codigoPix(1000, { chave: window.PIX.chave, nome: '', cidade: 'NHANDEARA' }) === '');
+      ok('Pix: código sem valor (cardápio de fora) igual ao calculado por fora', PQ.codigoPix(null) === '00020126360014br.gov.bcb.pix0114187164200001345204000053039865802BR5918BOMFIM GARCIA LTDA6009NHANDEARA62070503***6304B613');
+      ok('QR Code da mesa: o endereço diz a mesa', mesaDaUrl('?mesa=3') === '3' && mesaDaUrl('?x=1&mesa=12') === '12' && mesaDaUrl('?mesa=balcao') === 'Balcão' && mesaDaUrl('?mesa=0') === '' && mesaDaUrl('?mesa=abc') === '' && mesaDaUrl('?mesa=100') === '' && mesaDaUrl('?mesa=%E0%A4%A') === '' && mesaDaUrl('') === '');
+      ok('WhatsApp: mensagem do pedido com mesa, itens, observação e total', mensagemWhatsApp(p1) === 'Pedido Bookafé - Mesa 3\n2x Ice Ninho - R$ 30,00\n1x Café coado (P) - R$ 3,50\n1x Café coado (G) - R$ 4,50\nObs.: sem açúcar\nTotal: R$ 38,00');
+      var mq = PQ.matrizQR(PQ.codigoPix(3450));
+      ok('Pix: QR Code de 49 x 49 com os três cantos', mq && mq.length === 49 && mq.every(function (l) { return l.length === 49; }) && mq[3][3] && mq[3][45] && mq[45][3] && !mq[1][1] && mq[0][0] && !mq[7][7] && mq[41][8]);
+      var botaoPix = $('abertos').querySelector('[data-id="' + p3.id + '"] .pix');
+      if (botaoPix) botaoPix.click();
+      ok('Pix: botão abre a janela com valor, recebedor e QR Code', !!botaoPix && $('pix').open && $('pix-valor').textContent === dinheiro(p3.total) && $('pix-titulo').textContent === 'Pix · Mesa 2' && $('pix-quem').textContent === 'BOMFIM GARCIA LTDA · CNPJ 18.716.420/0001-34' && $('pix-qr').querySelector('svg path') !== null && codigoPixAtual === PQ.codigoPix(p3.total));
+      $('pix-fechar').click();
+      ok('Pix: fechar volta para a lista sem mexer no pedido', !$('pix').open && achar(p3.id).status === 'aberto' && guardado().length === pedidos.length);
 
       var original = Storage.prototype.setItem;
       Storage.prototype.setItem = function () { throw new Error('cheio'); };

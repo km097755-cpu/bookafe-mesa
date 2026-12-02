@@ -1,8 +1,8 @@
 // Bookafé Mesa instalado no celular: abre sem internet.
 // Com internet busca sempre a versão nova (rede primeiro) e guarda uma cópia; sem internet usa a cópia guardada.
 // Mudou a tela? Subir o número do CACHE.
-const CACHE = 'bookafe-mesa-v1';
-const BASE = ['./', './index.html', './cardapio-dados.js', './pedido-na-mesa.js', './manifest.webmanifest',
+const CACHE = 'bookafe-mesa-v4';
+const BASE = ['./', './index.html', './cardapio-dados.js', './pedido-na-mesa.js', './pix-dados.js', './pix-qrcode.js', './nuvem-dados.js', './manifest.webmanifest',
   './icones/mesa-192.png', './icones/mesa-512.png', './icones/mesa-512-maskable.png', './icones/mesa-apple-180.png'];
 
 self.addEventListener('install', e => {
