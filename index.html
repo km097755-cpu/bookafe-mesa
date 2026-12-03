@@ -91,7 +91,7 @@
   .cartoes { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
   .cartao { background: var(--painel); border: 1px solid var(--linha); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
   .cartao.aberto { border-color: var(--laranja); }
-  .cartao .cima { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .cartao .cima { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 8px; }
   .cartao .mesa { font-size: 20px; font-weight: 800; }
   .cartao .hora { font-size: 13px; color: var(--suave); white-space: nowrap; }
   .cartao ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -108,6 +108,50 @@
   #nuvem-estado.erro { color: #ffb3ab; border-color: #e0554a; font-weight: 700; }
   .cartao .numero { font-size: 13px; color: var(--suave); }
   #sair { padding: 4px 10px; min-height: 0; font-size: 12px; }
+
+  /* celular do cliente: nome, "Pagar no caixa" e chamar o garçom */
+  body:not(.cliente) .so-cliente { display: none; }
+  .obs input { background: var(--painel2); border: 1px solid var(--linha); border-radius: 8px; padding: 8px; min-height: 40px; color: var(--creme); }
+  .pagamento { display: flex; flex-direction: column; gap: 8px; }
+  .pagamento h2 { margin: 0; }
+  .opcao-pg { display: flex; align-items: center; gap: 10px; background: var(--painel2); border: 1px solid var(--laranja); border-radius: 8px; padding: 10px 12px; font-weight: 600; }
+  .opcao-pg input { accent-color: var(--laranja); width: 18px; height: 18px; margin: 0; }
+  #chamar-garcom { border-color: var(--laranja); color: var(--creme); font-weight: 600; white-space: nowrap; }
+  #chamar-garcom:disabled { opacity: .7; cursor: default; }
+  body.cliente .topo { flex-wrap: wrap; }
+  .cartao .pagto-cli { font-size: 13px; color: var(--suave); }
+
+  /* painel: chamado do garçom (faixa fixa no topo, em qualquer tela) */
+  #chamados { position: fixed; top: 0; left: 0; right: 0; z-index: 40; display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; pointer-events: none; }
+  #chamados .chamado { pointer-events: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: var(--laranja); color: var(--sobre-laranja); border-radius: 12px; padding: 10px 14px; font-weight: 800; font-size: 18px; box-shadow: 0 4px 18px rgba(0, 0, 0, .5); animation: pulsa .9s ease-in-out infinite alternate; }
+  #chamados .etq { background: var(--sobre-laranja); color: var(--laranja); font-size: 12px; letter-spacing: .08em; border-radius: 999px; padding: 2px 10px; }
+  #chamados .texto { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
+  #chamados .quando { font-size: 13px; font-weight: 600; }
+  #chamados button { background: var(--sobre-laranja); color: var(--creme); border: 0; border-radius: 8px; min-height: 40px; padding: 0 16px; font-weight: 700; }
+  @keyframes pulsa { from { transform: scale(1); } to { transform: scale(1.015); } }
+
+  /* painel: cancelar pedido e pagamento por item */
+  .cartao.cancelado { opacity: .8; border-style: dashed; }
+  .cartao.cancelado .mesa { font-size: 16px; }
+  .cartao.cancelado ul li span { text-decoration: line-through; }
+  .cancel-etq { background: #5c0011; color: #ffd9d2; font-weight: 800; font-size: 12px; letter-spacing: .08em; border-radius: 999px; padding: 2px 10px; margin-right: auto; margin-left: 8px; }
+  .cartao .nome-cli { font-size: 16px; font-weight: 700; color: var(--creme); overflow-wrap: anywhere; }
+  .cartao li.pg { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--linha); }
+  .cartao li.pg:last-child { border-bottom: 0; }
+  .cartao li.pg input[type="checkbox"] { width: 22px; height: 22px; margin: 0; accent-color: var(--laranja); }
+  .cartao li.pg .nome-pg { overflow-wrap: anywhere; min-width: 0; }
+  .cartao li.pg .preco-pg { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--suave); }
+  .cartao li.pg.pago .nome-pg { color: var(--verde); }
+  .cartao li.pg .formas { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+  .cartao li.pg .formas button { background: transparent; border: 1px solid var(--linha); border-radius: 999px; min-height: 30px; padding: 0 12px; font-size: 13px; color: var(--suave); }
+  .cartao li.pg .formas button[aria-pressed="true"] { background: var(--creme); border-color: var(--creme); color: var(--fundo); font-weight: 600; }
+  .cartao .pg-resumo { font-size: 13px; color: var(--verde); font-variant-numeric: tabular-nums; }
+  #cancelar { background: var(--painel); color: var(--creme); border: 1px solid #e0554a; border-radius: 14px; padding: 20px; width: min(360px, calc(100% - 24px)); }
+  #cancelar[open] { display: flex; flex-direction: column; gap: 10px; }
+  #cancelar::backdrop { background: rgba(0, 0, 0, .72); }
+  #cancelar h2 { margin: 0; }
+  #cancelar p { margin: 0; }
+  #cancelar-aviso { color: #ffb3ab; font-weight: 600; }
 
   /* painel do atendente: com os pedidos pela internet ligados, só abre depois do login */
   #login { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--fundo); }
@@ -166,6 +210,7 @@
     .marca { font-size: 17px; }
     .abas button { padding: 8px 12px; }
     .cardapio { padding: 12px 12px 20px; }
+    body.cliente #chamar-garcom { flex: 1 0 100%; }
     .preco { min-width: 76px; padding: 6px 8px; }
   }
   @media (prefers-reduced-motion: reduce) { #aviso { transition: none; } }
@@ -180,6 +225,7 @@
   </nav>
   <div id="nuvem-estado" class="so-atendente" role="status" hidden></div>
   <button type="button" id="sair" class="secundario so-atendente" hidden>Sair</button>
+  <button type="button" id="chamar-garcom" class="secundario so-cliente">Chamar o garçom</button>
 </header>
 
 <main>
@@ -194,12 +240,19 @@
         <h2 class="so-atendente">Mesa</h2>
         <div id="mesas"></div>
         <p id="mesa-atual" aria-live="polite">Escolha a mesa.</p>
+        <label class="obs so-cliente">Seu nome
+          <input id="nome" maxlength="40" autocomplete="given-name" placeholder="Ex.: Maria">
+        </label>
         <h2>Pedido</h2>
         <ul id="linhas"></ul>
         <p id="vazio">Toque nos itens do cardápio para montar o pedido.</p>
         <label class="obs">Observação
           <textarea id="obs" maxlength="200" rows="2" placeholder="Ex.: sem açúcar"></textarea>
         </label>
+        <div class="pagamento so-cliente">
+          <h2>Pagamento</h2>
+          <label class="opcao-pg"><input type="radio" name="pagamento" value="caixa" checked> Pagar no caixa</label>
+        </div>
       </div>
       <div class="pe">
         <div class="total"><span>Total</span><strong id="total">R$ 0,00</strong></div>
@@ -220,6 +273,11 @@
     </div>
     <div id="entregues" class="cartoes so-atendente"></div>
     <p id="sem-entregues" class="nada so-atendente">Nenhum pedido entregue.</p>
+    <div class="cab so-atendente">
+      <h2>Cancelados</h2>
+    </div>
+    <div id="cancelados" class="cartoes so-atendente"></div>
+    <p id="sem-cancelados" class="nada so-atendente">Nenhum pedido cancelado.</p>
   </section>
 </main>
 
@@ -231,6 +289,15 @@
   <p class="pix-dica" id="pix-dica">Antes de confirmar, o cliente confere o nome e o valor no app do banco.</p>
   <button type="button" id="pix-copiar" class="secundario">Copiar código Pix</button>
   <button type="button" id="pix-fechar" class="principal">Fechar</button>
+</dialog>
+
+<dialog id="cancelar" aria-labelledby="cancelar-titulo">
+  <h2 id="cancelar-titulo">Cancelar este pedido?</h2>
+  <p id="cancelar-texto"></p>
+  <p id="cancelar-aviso" hidden></p>
+  <p>O pedido fica marcado como cancelado na lista, sem ser apagado.</p>
+  <button type="button" id="cancelar-sim" class="principal">Cancelar pedido</button>
+  <button type="button" id="cancelar-nao" class="secundario">Voltar</button>
 </dialog>
 
 <dialog id="recebido" aria-labelledby="recebido-titulo">
@@ -252,6 +319,7 @@
   </form>
 </section>
 
+<div id="chamados" aria-live="assertive" hidden></div>
 <div id="aviso" role="status" aria-live="polite"></div>
 <script src="cardapio-dados.js"></script>
 <script src="pix-dados.js"></script>

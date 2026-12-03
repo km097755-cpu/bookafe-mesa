@@ -1,7 +1,8 @@
 // Pedido na mesa (cardápio de DENTRO do Bookafé).
 // O atendente escolhe a mesa, marca os itens e envia; o pedido vai para a lista "Pedidos".
 // Tudo fica guardado neste PC (localStorage do programa). A internet só é usada para o pedido do cliente chegar ao painel (nuvem-dados.js).
-// "Cobrar no Pix" mostra o QR Code com o total do pedido (pix-dados.js e pix-qrcode.js); não confere pagamento.
+// No painel, "Cobrar no Pix" mostra o QR Code com o total do pedido (pix-dados.js e pix-qrcode.js); não confere pagamento.
+// O cliente só paga no caixa. No painel cada unidade do pedido tem a caixa "pago" e a forma (dinheiro, cartão ou Pix).
 (function () {
   'use strict';
 
@@ -36,7 +37,7 @@
   var NUVEM = configNuvem();
 
   // QR Code da mesa: o endereço vem com ?mesa=3 (ou ?mesa=balcao). Aí quem usa é o CLIENTE, no celular dele:
-  // a mesa já vem escolhida, o pedido vai para o painel do Bookafé e o Pix é pago no próprio app.
+  // a mesa já vem escolhida, o pedido vai para o painel do Bookafé e o pagamento é no caixa.
   // Sem ?mesa= continua sendo a tela do atendente (programa de PC).
   function mesaDaUrl(busca) {
     var m = /[?&]mesa=([^&#]*)/.exec(busca || '');
@@ -57,7 +58,7 @@
   var PIX_OK = !!(window.PixQR && window.PixQR.dadosValidos(window.PIX));
   var codigoPixAtual = '';
 
-  function novoRascunho() { return { mesa: MESA_FIXA, itens: [], obs: '' }; }
+  function novoRascunho() { return { mesa: MESA_FIXA, itens: [], obs: '', nome: '' }; }
 
   // ---------- utilidades ----------
   function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -126,7 +127,7 @@
   function pedidoValido(p) {
     return p && typeof p.id === 'string' && typeof p.mesa === 'string' && p.mesa &&
       Array.isArray(p.itens) && p.itens.length && p.itens.every(linhaValida) &&
-      (p.status === 'aberto' || p.status === 'entregue') && !isNaN(new Date(p.hora).getTime());
+      (p.status === 'aberto' || p.status === 'entregue' || p.status === 'cancelado') && !isNaN(new Date(p.hora).getTime());
   }
   function carregar() {
     var p = ler(CH_PEDIDOS);
@@ -136,7 +137,7 @@
     carregarVistos();
     var r = ler(CH_RASCUNHO);
     rascunho = r && Array.isArray(r.itens)
-      ? { mesa: String(r.mesa || ''), itens: r.itens.filter(linhaValida), obs: String(r.obs || '').slice(0, 200) }
+      ? { mesa: String(r.mesa || ''), itens: r.itens.filter(linhaValida), obs: String(r.obs || '').slice(0, 200), nome: String(r.nome || '').slice(0, 40) }
       : novoRascunho();
     if (CLIENTE) rascunho.mesa = MESA_FIXA; // a mesa é a do QR Code, não a que ficou guardada
   }
@@ -170,13 +171,16 @@
       hora: new Date().toISOString(),
       itens: rascunho.itens.map(function (l) { return { nome: l.nome, tam: l.tam, centavos: l.centavos, qtd: l.qtd }; }),
       obs: rascunho.obs.trim(),
+      nome: CLIENTE ? rascunho.nome.trim().slice(0, 40) : '',
       total: totalDe(rascunho.itens),
       status: 'aberto',
       entregueEm: ''
     };
     pedidos.push(p);
     guardarPedidos();
+    var nomeDigitado = rascunho.nome;
     rascunho = novoRascunho();
+    if (CLIENTE) rascunho.nome = nomeDigitado; // o cliente não precisa digitar o nome de novo no próximo pedido
     guardarRascunho();
     desenharTudo();
     // no celular do cliente o aviso vem depois que o Firestore confirma
@@ -251,6 +255,7 @@
         itens: paraFs(p.itens), obs: { stringValue: p.obs }, totalCentavos: { integerValue: String(p.total) },
         criadoEm: { timestampValue: p.hora }, estado: { stringValue: 'novo' }
       } };
+      if (p.nome) corpo.fields.nome = { stringValue: p.nome }; // só vai quando digitado (as regras antigas não conhecem o campo)
       return chamar(comChave(NUVEM.fs + '/v1/' + DB + '/pedidos?documentId=' + encodeURIComponent(p.id)), { metodo: 'POST', corpo: corpo })
         .then(function (r) { return r.ok || r.status === 409; });
     }).catch(function () { return false; });
@@ -273,6 +278,34 @@
       else avisar('Não deu para enviar o pedido. Toque em "Tentar enviar de novo".', true);
       return ok;
     });
+  }
+
+  // ----- cliente: chamar o garçom (grava um chamado; o painel do atendente toca o alerta) -----
+  var ultimoChamado = 0;
+  function chamarGarcom() {
+    var b = $('chamar-garcom');
+    if (!NUVEM) { avisar('Os pedidos pela internet ainda não estão ligados. Chame o atendente.', true); return Promise.resolve(false); }
+    if (Date.now() - ultimoChamado < 60000) { avisar('O garçom já foi avisado. Aguarde um instante.'); return Promise.resolve(false); }
+    var id = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+    var fields = { id: { stringValue: id }, mesa: { stringValue: MESA_FIXA }, criadoEm: { timestampValue: new Date().toISOString() }, estado: { stringValue: 'novo' } };
+    var nome = rascunho.nome.trim().slice(0, 40);
+    if (nome) fields.nome = { stringValue: nome };
+    b.disabled = true; b.textContent = 'Chamando...';
+    var volta = function () { b.disabled = false; b.textContent = 'Chamar o garçom'; };
+    return chamar(comChave(NUVEM.fs + '/v1/' + DB + '/chamados?documentId=' + encodeURIComponent(id)), { metodo: 'POST', corpo: { fields: fields } })
+      .then(function (r) { return r.ok || r.status === 409; }, function () { return false; })
+      .then(function (ok) {
+        if (ok) {
+          ultimoChamado = Date.now();
+          b.textContent = 'Garçom chamado';
+          avisar('Pronto! O garçom foi avisado e já vai até a mesa.');
+          setTimeout(volta, 60000);
+        } else {
+          volta();
+          avisar('Não deu para chamar o garçom. Tente de novo.', true);
+        }
+        return ok;
+      });
   }
 
   // ----- painel: login -----
@@ -327,6 +360,7 @@
     sessao = null;
     try { localStorage.removeItem(CH_SESSAO); } catch (e) { /* sem acesso: a sessão some ao fechar */ }
     clearInterval(relogio); relogio = null;
+    limparChamados();
     mostrarLogin(typeof msg === 'string' ? msg : '');
   }
   function iniciarBusca() {
@@ -337,8 +371,8 @@
     };
     document.addEventListener('pointerdown', prepararSom, { once: true });
     document.addEventListener('keydown', prepararSom, { once: true });
-    buscarDaNuvem();
-    relogio = setInterval(buscarDaNuvem, 3000);
+    buscarDaNuvem(); buscarChamados();
+    relogio = setInterval(function () { buscarDaNuvem(); buscarChamados(); }, 3000);
   }
   function iniciarPainel() {
     document.body.classList.add('bloqueado'); $('login').hidden = false;
@@ -385,7 +419,8 @@
     // relógio do celular adiantado: vale a hora em que chegou aqui
     var hora = t > Date.now() + 5 * 60000 ? new Date().toISOString() : new Date(t).toISOString();
     return { id: id, numero: Number.isInteger(v.numero) && v.numero > 0 ? v.numero : 0, mesa: mesa, hora: hora, itens: itens,
-      obs: typeof v.obs === 'string' ? v.obs.slice(0, 200) : '', total: totalDe(itens), status: 'aberto', entregueEm: '', novo: true, daNuvem: true };
+      obs: typeof v.obs === 'string' ? v.obs.slice(0, 200) : '', nome: typeof v.nome === 'string' ? v.nome.slice(0, 40) : '',
+      total: totalDe(itens), status: 'aberto', entregueEm: '', novo: true, daNuvem: true };
   }
   function estadoNuvem(conectado) {
     var e = $('nuvem-estado');
@@ -394,25 +429,26 @@
     e.className = conectado ? 'ok' : 'erro';
     e.textContent = conectado ? 'Pedidos dos clientes: conectado' : 'Sem conexão com os pedidos dos clientes';
   }
-  function bip() {
+  // tons: lista de [segundos depois, frequência]; sem lista toca o bip duplo de pedido novo
+  function bip(tons) {
     try {
       var AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       if (!audioCtx) audioCtx = new AC();
       if (audioCtx.state === 'suspended') audioCtx.resume();
-      [0, 0.22].forEach(function (d) {
+      (tons || [[0, 880], [0.22, 880]]).forEach(function (t) {
         var o = audioCtx.createOscillator(), g = audioCtx.createGain();
-        o.frequency.value = 880; g.gain.value = 0.15; o.connect(g); g.connect(audioCtx.destination);
-        o.start(audioCtx.currentTime + d); o.stop(audioCtx.currentTime + d + 0.15);
+        o.frequency.value = t[1]; g.gain.value = tons ? 0.3 : 0.15; o.connect(g); g.connect(audioCtx.destination);
+        o.start(audioCtx.currentTime + t[0]); o.stop(audioCtx.currentTime + t[0] + 0.15);
       });
     } catch (e) { /* sem som não atrapalha: o cartão aparece do mesmo jeito */ }
   }
-  // muda o estado do pedido no Firestore: recebido | entregue | expirado | invalido (só o administrador logado pode)
-  function marcarNaNuvem(id, estado) {
+  // muda o estado do pedido (ou do chamado do garçom) no Firestore: recebido | entregue | cancelado | expirado | invalido | atendido (só o administrador logado pode)
+  function marcarNaNuvem(id, estado, colecao) {
     if (!NUVEM || !sessao) return Promise.resolve(false);
     return tokenPronto().then(function (tk) {
       if (!tk) return false;
-      return chamar(comChave(NUVEM.fs + '/v1/' + DB + '/pedidos/' + encodeURIComponent(id) + '?updateMask.fieldPaths=estado'),
+      return chamar(comChave(NUVEM.fs + '/v1/' + DB + '/' + (colecao || 'pedidos') + '/' + encodeURIComponent(id) + '?updateMask.fieldPaths=estado'),
         { metodo: 'PATCH', token: tk, corpo: { fields: { estado: { stringValue: estado } } } }).then(function (r) { return r.ok; });
     }).catch(function () { return false; }); // na próxima busca tenta de novo
   }
@@ -459,8 +495,113 @@
     }).then(function (n) { buscando = false; return n; });
   }
 
+  // ----- painel: chamado do garçom (faixa laranja + som até alguém tocar em "Atendido") -----
+  var chamadosAbertos = {};        // id -> { id, mesa, nome, hora }
+  var atendendo = {};              // ids que o atendente já tocou em Atendido e ainda não deu para marcar no Firestore
+  var buscandoChamados = false, somTimer = null, sonsTocados = 0;
+  function somChamado() { sonsTocados += 1; bip([[0, 660], [0.2, 880], [0.4, 1100]]); }
+  function desenharChamados() {
+    var caixa = $('chamados');
+    caixa.textContent = '';
+    Object.keys(chamadosAbertos).map(function (id) { return chamadosAbertos[id]; })
+      .sort(function (a, b) { return new Date(a.hora) - new Date(b.hora); })
+      .forEach(function (x) {
+        caixa.appendChild(el('div', { cls: 'chamado', role: 'alert', 'data-id': x.id }, [
+          el('span', { cls: 'etq', text: 'CHAMADO' }),
+          el('span', { cls: 'texto', text: rotuloMesa(x.mesa) + (x.nome ? ' · ' + x.nome : '') + ' chama o garçom' }),
+          el('span', { cls: 'quando', text: haQuanto(x.hora) }),
+          el('button', { type: 'button', text: 'Atendido', 'aria-label': 'Atendido: ' + rotuloMesa(x.mesa), on: { click: function () { atenderChamado(x.id); } } })
+        ]));
+      });
+    caixa.hidden = !caixa.children.length;
+    // enquanto houver chamado sem atender o som se repete (a cada 15 s)
+    if (caixa.children.length && !somTimer && !TESTE) somTimer = setInterval(somChamado, 15000);
+    if (!caixa.children.length && somTimer) { clearInterval(somTimer); somTimer = null; }
+  }
+  function atenderChamado(id) {
+    delete chamadosAbertos[id];
+    atendendo[id] = true;
+    desenharChamados();
+    return marcarNaNuvem(id, 'atendido', 'chamados').then(function (ok) { if (ok) delete atendendo[id]; return ok; });
+  }
+  function limparChamados() { chamadosAbertos = {}; atendendo = {}; desenharChamados(); }
+  function buscarChamados() {
+    if (!NUVEM || CLIENTE || buscandoChamados || !sessao) return Promise.resolve(0);
+    buscandoChamados = true;
+    return tokenPronto().then(function (tk) {
+      if (!tk) throw new Error('sem sessão');
+      return chamar(comChave(NUVEM.fs + '/v1/' + DB + ':runQuery'), { metodo: 'POST', token: tk, corpo: { structuredQuery: {
+        from: [{ collectionId: 'chamados' }],
+        where: { fieldFilter: { field: { fieldPath: 'estado' }, op: 'EQUAL', value: { stringValue: 'novo' } } },
+        limit: 50
+      } } });
+    }).then(function (r) {
+      // 403 aqui (regras sem a coleção "chamados") não desloga: só não há chamados até as regras serem publicadas
+      if (!r.ok || !Array.isArray(r.json)) throw new Error('http ' + r.status);
+      var noBanco = {}, novos = 0;
+      r.json.forEach(function (x) {
+        var d = x && x.document;
+        if (!d || typeof d.name !== 'string') return;
+        var id = d.name.split('/').pop();
+        if (atendendo[id]) return;
+        var v = {};
+        Object.keys(d.fields || {}).forEach(function (k) { v[k] = deFs(d.fields[k]); });
+        var t = new Date(v.criadoEm).getTime(), mesa = typeof v.mesa === 'string' ? v.mesa : '';
+        if (isNaN(t) || !(mesa === 'Balcão' || (/^\d{1,2}$/.test(mesa) && Number(mesa) >= 1))) { marcarNaNuvem(id, 'invalido', 'chamados'); return; }
+        if (Date.now() - t > 2 * 3600000) { marcarNaNuvem(id, 'expirado', 'chamados'); return; }
+        noBanco[id] = true;
+        if (!chamadosAbertos[id]) {
+          chamadosAbertos[id] = { id: id, mesa: mesa, nome: typeof v.nome === 'string' ? v.nome.slice(0, 40) : '', hora: new Date(Math.min(t, Date.now())).toISOString() };
+          novos += 1;
+        }
+      });
+      Object.keys(chamadosAbertos).forEach(function (id) { if (!noBanco[id]) delete chamadosAbertos[id]; }); // atendido em outro aparelho
+      desenharChamados();
+      if (novos) somChamado();
+      return novos;
+    }).catch(function () { return 0; })
+      .then(function (n) { buscandoChamados = false; return n; });
+  }
+
   // ---------- lista de pedidos ----------
   function achar(id) { return pedidos.find(function (p) { return p.id === id; }); }
+  // cancelar: o pedido não é apagado, fica marcado como "cancelado" (e no Firestore também)
+  function cancelar(id) {
+    var p = achar(id); if (!p || p.status !== 'aberto') return;
+    p.status = 'cancelado'; p.canceladoEm = new Date().toISOString(); p.novo = false;
+    guardarPedidos(); desenharPedidos();
+    if (p.daNuvem) marcarNaNuvem(p.id, 'cancelado');
+  }
+  var cancelandoId = '';
+  function pedirCancelar(p) {
+    cancelandoId = p.id;
+    $('cancelar-texto').textContent = rotuloMesa(p.mesa) + (p.nome ? ' · ' + p.nome : '') + (p.numero ? ' · Pedido nº ' + p.numero : '') + ' · ' + dinheiro(p.total);
+    var pagos = unidades(p).filter(function (u) { return pagoDe(p, u.chave); }).length;
+    $('cancelar-aviso').hidden = !pagos;
+    $('cancelar-aviso').textContent = pagos ? 'Atenção: já há ' + pagos + (pagos === 1 ? ' item' : ' itens') + ' com pagamento confirmado (' + dinheiro(valorPago(p)) + ').' : '';
+    if (!$('cancelar').open) $('cancelar').showModal();
+  }
+  // pagamento por item: uma linha por unidade, para quem paga separado itens iguais
+  var FORMAS = [['dinheiro', 'Dinheiro'], ['cartao', 'Cartão'], ['pix', 'Pix']];
+  function unidades(p) {
+    var u = [];
+    p.itens.forEach(function (l, i) { for (var k = 0; k < l.qtd; k++) u.push({ chave: i + '-' + k, linha: l, k: k }); });
+    return u;
+  }
+  function pagoDe(p, chave) { return !!(p.pag && p.pag[chave] && p.pag[chave].pago); }
+  function valorPago(p) { return unidades(p).reduce(function (s, u) { return s + (pagoDe(p, u.chave) ? u.linha.centavos : 0); }, 0); }
+  function escolherForma(p, chave, forma) {
+    p.pag = p.pag || {};
+    p.pag[chave] = { forma: forma, pago: !!(p.pag[chave] && p.pag[chave].pago) };
+    guardarPedidos(); desenharPedidos();
+  }
+  function confirmarPagamento(p, chave, pago) {
+    var g = p.pag && p.pag[chave];
+    if (pago && !(g && g.forma)) { avisar('Escolha antes a forma: dinheiro, cartão ou Pix.', true); desenharPedidos(); return; }
+    p.pag = p.pag || {};
+    p.pag[chave] = { forma: g ? g.forma : '', pago: pago };
+    guardarPedidos(); desenharPedidos();
+  }
   function entregar(id) {
     var p = achar(id); if (!p) return;
     p.status = 'entregue'; p.entregueEm = new Date().toISOString();
@@ -579,46 +720,74 @@
     $('barra-texto').textContent = 'Ver pedido · ' + unidades + (unidades === 1 ? ' item' : ' itens');
     $('barra-total').textContent = dinheiro(totalDe(rascunho.itens));
     if ($('obs').value !== rascunho.obs) $('obs').value = rascunho.obs;
+    if ($('nome').value !== rascunho.nome) $('nome').value = rascunho.nome;
   }
 
   function cartao(p) {
-    var aberto = p.status === 'aberto';
+    var aberto = p.status === 'aberto', cancelado = p.status === 'cancelado';
     var lista = el('ul');
-    p.itens.forEach(function (l) {
-      lista.appendChild(el('li', null, [
-        el('span', { text: l.qtd + '× ' + nomeLinha(l) }),
-        el('span', { text: dinheiro(l.centavos * l.qtd) })
-      ]));
-    });
+    if (CLIENTE || cancelado) {
+      p.itens.forEach(function (l) {
+        lista.appendChild(el('li', null, [
+          el('span', { text: l.qtd + '× ' + nomeLinha(l) }),
+          el('span', { text: dinheiro(l.centavos * l.qtd) })
+        ]));
+      });
+    } else {
+      // painel: uma linha por unidade, com a caixa "pago" na frente e a forma de pagamento embaixo
+      unidades(p).forEach(function (u) {
+        var g = (p.pag && p.pag[u.chave]) || {};
+        var rot = '1× ' + nomeLinha(u.linha) + (u.linha.qtd > 1 ? ' (' + (u.k + 1) + ' de ' + u.linha.qtd + ')' : '');
+        var caixa = el('input', { type: 'checkbox', 'aria-label': 'Pagamento confirmado: ' + rot, on: { change: function (e) { confirmarPagamento(p, u.chave, e.target.checked); } } });
+        caixa.checked = !!g.pago;
+        lista.appendChild(el('li', { cls: 'pg' + (g.pago ? ' pago' : ''), 'data-item': u.chave }, [
+          caixa,
+          el('span', { cls: 'nome-pg', text: rot }),
+          el('span', { cls: 'preco-pg', text: dinheiro(u.linha.centavos) }),
+          el('div', { cls: 'formas', role: 'group', 'aria-label': 'Forma de pagamento: ' + rot }, FORMAS.map(function (f) {
+            return el('button', { type: 'button', 'data-forma': f[0], 'aria-pressed': String(g.forma === f[0]), text: f[1], on: { click: function () { escolherForma(p, u.chave, f[0]); } } });
+          }))
+        ]));
+      });
+    }
+    var pago = CLIENTE || cancelado ? 0 : valorPago(p);
     var marcaNovo = !!p.novo && !CLIENTE;
     var situacao = CLIENTE && p.nuvem
       ? { enviando: 'Enviando o pedido...', enviado: 'Pedido recebido pelo Bookafé.', falhou: 'Pedido NÃO enviado: sem internet ou o servidor não respondeu.' }[p.nuvem]
       : '';
-    var art = el('article', { cls: 'cartao ' + (aberto ? 'aberto' : 'entregue') + (marcaNovo ? ' novo' : ''), 'data-id': p.id }, [
+    var art = el('article', { cls: 'cartao ' + (aberto ? 'aberto' : cancelado ? 'cancelado' : 'entregue') + (marcaNovo ? ' novo' : ''), 'data-id': p.id }, [
       el('div', { cls: 'cima' }, [
         el('span', { cls: 'mesa', text: rotuloMesa(p.mesa) }),
         p.numero ? el('span', { cls: 'numero', text: 'Pedido nº ' + p.numero }) : null,
         marcaNovo ? el('span', { cls: 'novo-etq', text: 'NOVO' }) : null,
-        el('span', { cls: 'hora', text: aberto ? hhmm(p.hora) + ' · ' + haQuanto(p.hora) : 'pedido ' + hhmm(p.hora) + ' · entregue ' + hhmm(p.entregueEm || p.hora) })
+        cancelado ? el('span', { cls: 'cancel-etq', text: 'CANCELADO' }) : null,
+        el('span', { cls: 'hora', text: aberto ? hhmm(p.hora) + ' · ' + haQuanto(p.hora) : cancelado ? 'pedido ' + hhmm(p.hora) + ' · cancelado ' + hhmm(p.canceladoEm || p.hora) : 'pedido ' + hhmm(p.hora) + ' · entregue ' + hhmm(p.entregueEm || p.hora) })
       ]),
+      p.nome ? el('div', { cls: 'nome-cli', text: p.nome }) : null,
       lista,
       p.obs ? el('div', { cls: 'nota', text: 'Obs.: ' + p.obs }) : null,
       el('div', { cls: 'soma' }, [el('span', { text: 'Total' }), el('span', { text: dinheiro(p.total) })]),
+      pago ? el('div', { cls: 'pg-resumo', text: pago >= p.total ? 'Tudo pago · ' + dinheiro(pago) : 'Pago ' + dinheiro(pago) + ' · Falta ' + dinheiro(p.total - pago) }) : null,
       situacao ? el('div', { cls: 'nota situacao ' + p.nuvem, text: situacao }) : null,
       CLIENTE && p.nuvem === 'falhou'
         ? el('button', { type: 'button', cls: 'principal', text: 'Tentar enviar de novo', on: { click: function () { mandarParaNuvem(p); } } })
         : null,
-      CLIENTE
+      CLIENTE ? el('div', { cls: 'pagto-cli', text: 'Pagamento: pagar no caixa' }) : null,
+      CLIENTE || cancelado
         ? null
         : aberto
         ? el('button', { type: 'button', cls: 'principal', text: 'Entregue', 'aria-label': 'Marcar como entregue: ' + rotuloMesa(p.mesa), on: { click: function () { entregar(p.id); } } })
         : el('button', { type: 'button', cls: 'secundario', text: 'Voltar para abertos', 'aria-label': 'Voltar para abertos: ' + rotuloMesa(p.mesa), on: { click: function () { voltarParaAbertos(p.id); } } }),
-      PIX_OK
-        ? el('button', { type: 'button', cls: (CLIENTE ? 'principal' : 'secundario') + ' pix', text: CLIENTE ? 'Pagar com Pix' : 'Cobrar no Pix', 'aria-label': (CLIENTE ? 'Pagar com Pix: ' : 'Cobrar no Pix: ') + rotuloMesa(p.mesa) + ', ' + dinheiro(p.total), on: { click: function () { abrirPix(p); } } })
+      PIX_OK && !CLIENTE && !cancelado
+        ? el('button', { type: 'button', cls: 'secundario pix', text: 'Cobrar no Pix', 'aria-label': 'Cobrar no Pix: ' + rotuloMesa(p.mesa) + ', ' + dinheiro(p.total), on: { click: function () { abrirPix(p); } } })
+        : null,
+      aberto && !CLIENTE
+        ? el('button', { type: 'button', cls: 'secundario cancelar-pedido', text: 'Cancelar pedido', 'aria-label': 'Cancelar pedido: ' + rotuloMesa(p.mesa), on: { click: function () { pedirCancelar(p); } } })
         : null
     ]);
     // tocar no cartão tira a marca "Novo"
-    if (marcaNovo) art.addEventListener('click', function () { if (p.novo) { p.novo = false; guardarPedidos(); desenharPedidos(); } });
+    // (não em caixa ou botão: redesenhar a lista ali engole o toque)
+    if (marcaNovo) art.addEventListener('click', function (e) { if (p.novo && !(e.target.closest && e.target.closest('input, button'))) { p.novo = false; guardarPedidos(); desenharPedidos(); } });
     return art;
   }
 
@@ -676,12 +845,16 @@
       .sort(function (a, b) { return new Date(a.hora) - new Date(b.hora); });           // mais antigo primeiro
     var entregues = lista.filter(function (p) { return p.status === 'entregue'; })
       .sort(function (a, b) { return new Date(b.entregueEm || b.hora) - new Date(a.entregueEm || a.hora); }); // último entregue primeiro
-    var ca = $('abertos'), ce = $('entregues');
-    ca.textContent = ''; ce.textContent = '';
+    var cancelados = lista.filter(function (p) { return p.status === 'cancelado'; })
+      .sort(function (a, b) { return new Date(b.canceladoEm || b.hora) - new Date(a.canceladoEm || a.hora); }); // último cancelado primeiro
+    var ca = $('abertos'), ce = $('entregues'), cc = $('cancelados');
+    ca.textContent = ''; ce.textContent = ''; cc.textContent = '';
     abertos.forEach(function (p) { ca.appendChild(cartao(p)); });
     entregues.forEach(function (p) { ce.appendChild(cartao(p)); });
+    cancelados.forEach(function (p) { cc.appendChild(cartao(p)); });
     $('sem-abertos').hidden = abertos.length > 0;
     $('sem-entregues').hidden = entregues.length > 0;
+    $('sem-cancelados').hidden = cancelados.length > 0;
     $('limpar-entregues').hidden = entregues.length === 0;
     var conta = $('conta-abertos');
     conta.textContent = String(abertos.length);
@@ -717,6 +890,10 @@
   $('aba-pedidos').addEventListener('click', function () { mostrarAba('pedidos'); });
   $('busca').addEventListener('input', filtrar);
   $('obs').addEventListener('input', function () { rascunho.obs = $('obs').value.slice(0, 200); guardarRascunho(); });
+  $('nome').addEventListener('input', function () { rascunho.nome = $('nome').value.slice(0, 40); guardarRascunho(); });
+  $('chamar-garcom').addEventListener('click', function () { if (CLIENTE) chamarGarcom(); });
+  $('cancelar-nao').addEventListener('click', function () { $('cancelar').close(); });
+  $('cancelar-sim').addEventListener('click', function () { var id = cancelandoId; cancelandoId = ''; $('cancelar').close(); cancelar(id); });
   $('enviar').addEventListener('click', function () {
     var p = enviar();
     if (!p) return;
@@ -754,7 +931,6 @@
     $('enviar').textContent = 'Enviar pedido';
     $('titulo-abertos').textContent = 'Seus pedidos';
     $('sem-abertos').textContent = 'Nenhum pedido enviado ainda.';
-    $('pix-dica').textContent = 'No app do banco: Pix, depois "Pix Copia e Cola". Confira o nome e o valor antes de confirmar.';
   }
   carregar();
   desenharCardapio();
@@ -766,7 +942,7 @@
   if (NUVEM && !CLIENTE) iniciarPainel();
   if (TESTE) {
     window.__nuvem = {
-      ligada: !!NUVEM, buscar: buscarDaNuvem,
+      ligada: !!NUVEM, buscar: buscarDaNuvem, buscarChamados: buscarChamados, chamados: function () { return chamadosAbertos; }, sons: function () { return sonsTocados; },
       pedidos: function () { return pedidos; }, vistos: function () { return vistos; },
       entregar: entregar, limparEntregues: limparEntregues, sessao: function () { return sessao; }, zerarPedidos: function () { pedidos = []; vistos = []; localStorage.removeItem(CH_VISTOS); guardarPedidos(); desenharTudo(); }
     };
@@ -833,9 +1009,9 @@
       ok('balcão aparece como Balcão', cartoes[1].querySelector('.mesa').textContent === 'Balcão' && p2.total === 1050);
       ok('mostra há quanto tempo', cartoes[0].querySelector('.hora').textContent.indexOf('há 5 min') !== -1);
 
-      cartoes[0].querySelector('button').click();
+      cartoes[0].querySelector('button.principal').click();
       ok('entregue sai dos abertos', $('abertos').children.length === 1 && $('entregues').children.length === 1 && $('conta-abertos').textContent === '1' && guardado().filter(function (p) { return p.status === 'entregue'; }).length === 1);
-      $('entregues').querySelector('button').click();
+      $('entregues').querySelector('button.secundario').click();
       ok('voltar para abertos', $('abertos').children.length === 2 && $('entregues').children.length === 0);
       entregar(p1.id);
       $('limpar-entregues').click();
@@ -885,6 +1061,27 @@
       $('pix-fechar').click();
       ok('Pix: fechar volta para a lista sem mexer no pedido', !$('pix').open && achar(p3.id).status === 'aberto' && guardado().length === pedidos.length);
 
+      // pagamento por item e cancelar pedido (painel)
+      botaoItem('Ice Ninho', '').click(); botaoItem('Ice Ninho', '').click(); botaoItem('Ice Ninho', '').click(); botaoMesa('6').click();
+      var p5 = enviar();
+      var cartao5 = '#abertos [data-id="' + p5.id + '"]';
+      ok('pagamento por item: 3 unidades iguais viram 3 linhas, cada uma com caixa e Dinheiro/Cartão/Pix', unidades(p5).length === 3 && document.querySelectorAll(cartao5 + ' li.pg').length === 3 &&
+        Array.prototype.every.call(document.querySelectorAll(cartao5 + ' li.pg'), function (li) { return li.querySelector('input[type="checkbox"]') && li.querySelectorAll('.formas button').length === 3; }));
+      escolherForma(p5, '0-1', 'pix'); confirmarPagamento(p5, '0-0', true); // a 1ª não tem forma: barrada
+      ok('pagamento por item: sem escolher a forma não confirma', !pagoDe(p5, '0-0') && $('aviso').classList.contains('erro') && /Escolha antes/.test($('aviso').textContent));
+      confirmarPagamento(p5, '0-1', true);
+      ok('pagamento por item: só a unidade escolhida fica paga; as outras iguais continuam em aberto', pagoDe(p5, '0-1') && !pagoDe(p5, '0-0') && !pagoDe(p5, '0-2') && valorPago(p5) === 1500);
+      ok('pagamento por item: resumo "Pago / Falta" na tela e a forma fica guardada', /Pago R\$ 15,00 · Falta R\$ 30,00/.test(document.querySelector(cartao5 + ' .pg-resumo').textContent) && guardado().some(function (x) { return x.id === p5.id && x.pag['0-1'].forma === 'pix' && x.pag['0-1'].pago; }));
+      document.querySelector(cartao5 + ' .cancelar-pedido').click();
+      ok('cancelar: abre a janela de confirmação e avisa do item já pago', $('cancelar').open && !$('cancelar-aviso').hidden && /1 item/.test($('cancelar-aviso').textContent));
+      $('cancelar-nao').click();
+      ok('cancelar: "Voltar" não muda o pedido', !$('cancelar').open && achar(p5.id).status === 'aberto');
+      document.querySelector(cartao5 + ' .cancelar-pedido').click(); $('cancelar-sim').click();
+      ok('cancelar: confirmado, vai para Cancelados com a marca e continua guardado (não é apagado)', achar(p5.id).status === 'cancelado' && !!achar(p5.id).canceladoEm && !document.querySelector(cartao5) &&
+        $('cancelados').querySelector('[data-id="' + p5.id + '"] .cancel-etq') !== null && guardado().some(function (x) { return x.id === p5.id && x.status === 'cancelado'; }) && $('sem-cancelados').hidden);
+      limparEntregues();
+      ok('cancelar: "Limpar entregues" não apaga o cancelado', !!achar(p5.id));
+
       var original = Storage.prototype.setItem;
       Storage.prototype.setItem = function () { throw new Error('cheio'); };
       var p4 = null;
@@ -905,9 +1102,10 @@
     zerar();
     var agora = Date.now();
     pedidos = [
-      { id: 'ex1', mesa: '3', hora: new Date(agora - 7 * 60000).toISOString(), itens: [{ nome: 'Ice Ninho', tam: '', centavos: 1500, qtd: 2 }, { nome: 'Café coado', tam: 'G', centavos: 450, qtd: 1 }], obs: 'sem açúcar no café', total: 3450, status: 'aberto', entregueEm: '' },
+      { id: 'ex1', mesa: '3', nome: 'Marina', hora: new Date(agora - 7 * 60000).toISOString(), itens: [{ nome: 'Ice Ninho', tam: '', centavos: 1500, qtd: 2 }, { nome: 'Café coado', tam: 'G', centavos: 450, qtd: 1 }], obs: 'sem açúcar no café', total: 3450, status: 'aberto', entregueEm: '', pag: { '0-0': { forma: 'pix', pago: true }, '0-1': { forma: 'dinheiro', pago: false } } },
       { id: 'ex2', mesa: 'Balcão', hora: new Date(agora - 2 * 60000).toISOString(), itens: [{ nome: 'Cappuccino Bookafé', tam: 'G', centavos: 1650, qtd: 1 }], obs: '', total: 1650, status: 'aberto', entregueEm: '' },
-      { id: 'ex3', mesa: '8', hora: new Date(agora - 30 * 60000).toISOString(), itens: [{ nome: 'Mocha', tam: 'G', centavos: 1050, qtd: 2 }], obs: '', total: 2100, status: 'entregue', entregueEm: new Date(agora - 20 * 60000).toISOString() }
+      { id: 'ex3', mesa: '8', hora: new Date(agora - 30 * 60000).toISOString(), itens: [{ nome: 'Mocha', tam: 'G', centavos: 1050, qtd: 2 }], obs: '', total: 2100, status: 'entregue', entregueEm: new Date(agora - 20 * 60000).toISOString() },
+      { id: 'ex4', mesa: '2', nome: 'Paulo', hora: new Date(agora - 50 * 60000).toISOString(), itens: [{ nome: 'Vitamina', tam: '', centavos: 1200, qtd: 1 }], obs: '', total: 1200, status: 'cancelado', entregueEm: '', canceladoEm: new Date(agora - 45 * 60000).toISOString() }
     ];
     rascunho = { mesa: '5', itens: [{ nome: 'Ice Nutella', tam: '', centavos: 1600, qtd: 1 }, { nome: 'Chocolate quente', tam: 'P', centavos: 650, qtd: 2 }, { nome: 'Chantilly', tam: '', centavos: 400, qtd: 1 }], obs: 'chantilly à parte' };
     desenharTudo();
