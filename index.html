@@ -135,6 +135,10 @@
   .cartao.cancelado .mesa { font-size: 16px; }
   .cartao.cancelado ul li span { text-decoration: line-through; }
   .cancel-etq { background: #5c0011; color: #ffd9d2; font-weight: 800; font-size: 12px; letter-spacing: .08em; border-radius: 999px; padding: 2px 10px; margin-right: auto; margin-left: 8px; }
+  .cartao .cancelar-duplo { display: flex; gap: 8px; }
+  .cartao .cancelar-duplo button { flex: 1 1 0; min-width: 0; }
+  .cartao li.pg.cancelada .nome-pg, .cartao li.pg.cancelada .preco-pg { text-decoration: line-through; opacity: .55; }
+  .cartao li.pg.cancelada .forma-paga { color: #ffb3ab; }
   .cartao .identifica { display: flex; flex-wrap: wrap; gap: 6px 8px; }
   .cartao .id-linha { flex: 1 1 130px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--suave); min-width: 0; }
   .cartao .id-campo { font: inherit; font-size: 15px; color: var(--creme); background: transparent; border: 1px solid var(--linha); border-radius: 8px; padding: 6px 8px; min-width: 0; }
@@ -307,8 +311,8 @@
   <h2 id="cancelar-titulo">Cancelar este pedido?</h2>
   <p id="cancelar-texto"></p>
   <p id="cancelar-aviso" hidden></p>
-  <p>O pedido fica marcado como cancelado na lista, sem ser apagado.</p>
-  <button type="button" id="cancelar-sim" class="principal">Cancelar pedido</button>
+  <p id="cancelar-nota">O pedido fica marcado como cancelado na lista, sem ser apagado.</p>
+  <button type="button" id="cancelar-sim" class="principal">Cancelar comanda</button>
   <button type="button" id="cancelar-nao" class="secundario">Voltar</button>
 </dialog>
 

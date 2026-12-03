@@ -572,10 +572,37 @@
     guardarPedidos(); desenharPedidos();
     if (p.daNuvem) marcarNaNuvem(p.id, 'cancelado');
   }
-  var cancelandoId = '';
+  var cancelandoId = '', cancelandoItens = false;
+  // cancelar item: os itens marcados (caixinhas) saem da conta: ficam riscados na lista, sem ser apagados, e o total diminui.
+  // Se todos os itens forem cancelados, a comanda inteira vira "cancelada". Só neste notebook (o Firestore não muda).
+  function cancelarItens(id) {
+    var p = achar(id); if (!p || p.status !== 'aberto') return;
+    var marc = selecionadas(p);
+    if (!marc.length) return;
+    p.canc = p.canc || {};
+    marc.forEach(function (u) { p.canc[u.chave] = true; });
+    delete selecao[p.id];
+    if (unidades(p).every(function (u) { return canceladaItem(p, u.chave); })) { cancelar(id); return; }
+    guardarPedidos(); desenharPedidos();
+  }
+  function pedirCancelarItens(p) {
+    var marc = selecionadas(p);
+    if (!marc.length) { avisar('Marque o item que quer cancelar.', true); return; }
+    var soma = marc.reduce(function (t, u) { return t + u.linha.centavos; }, 0);
+    cancelandoId = p.id; cancelandoItens = true;
+    $('cancelar-titulo').textContent = marc.length === 1 ? 'Cancelar este item?' : 'Cancelar estes ' + marc.length + ' itens?';
+    $('cancelar-texto').textContent = rotuloMesa(p.mesa) + ': ' + marc.map(function (u) { return nomeLinha(u.linha); }).join(', ') + ' · ' + dinheiro(soma);
+    $('cancelar-aviso').hidden = true;
+    $('cancelar-nota').textContent = 'O item fica riscado na lista, sem ser apagado, e sai do total.';
+    $('cancelar-sim').textContent = 'Cancelar ' + (marc.length === 1 ? 'item' : 'itens');
+    if (!$('cancelar').open) $('cancelar').showModal();
+  }
   function pedirCancelar(p) {
-    cancelandoId = p.id;
-    $('cancelar-texto').textContent = rotuloMesa(p.mesa) + (p.nome ? ' · ' + p.nome : '') + (p.numero ? ' · Pedido nº ' + p.numero : '') + ' · ' + dinheiro(p.total);
+    cancelandoId = p.id; cancelandoItens = false;
+    $('cancelar-titulo').textContent = 'Cancelar esta comanda?';
+    $('cancelar-nota').textContent = 'O pedido fica marcado como cancelado na lista, sem ser apagado.';
+    $('cancelar-sim').textContent = 'Cancelar comanda';
+    $('cancelar-texto').textContent = rotuloMesa(p.mesa) + (p.nome ? ' · ' + p.nome : '') + (p.numero ? ' · Pedido nº ' + p.numero : '') + ' · ' + dinheiro(totalVivo(p));
     var pagos = unidades(p).filter(function (u) { return pagoDe(p, u.chave); }).length;
     $('cancelar-aviso').hidden = !pagos;
     $('cancelar-aviso').textContent = pagos ? 'Atenção: já há ' + pagos + (pagos === 1 ? ' item' : ' itens') + ' com pagamento confirmado (' + dinheiro(valorPago(p)) + ').' : '';
@@ -593,12 +620,14 @@
     p.itens.forEach(function (l, i) { for (var k = 0; k < l.qtd; k++) u.push({ chave: i + '-' + k, linha: l, k: k }); });
     return u;
   }
+  function canceladaItem(p, chave) { return !!(p.canc && p.canc[chave]); }
+  function totalVivo(p) { return p.total - unidades(p).reduce(function (s, u) { return s + (canceladaItem(p, u.chave) ? u.linha.centavos : 0); }, 0); }
   function pagoDe(p, chave) { return !!(p.pag && p.pag[chave] && p.pag[chave].pago); }
   function valorPago(p) { return unidades(p).reduce(function (s, u) { return s + (pagoDe(p, u.chave) ? u.linha.centavos : 0); }, 0); }
-  function selecionadas(p) { var s = selDe(p); return unidades(p).filter(function (u) { return s.chaves[u.chave] && !pagoDe(p, u.chave); }); }
+  function selecionadas(p) { var s = selDe(p); return unidades(p).filter(function (u) { return s.chaves[u.chave] && !pagoDe(p, u.chave) && !canceladaItem(p, u.chave); }); }
   function marcarSelecao(p, chave, marcado) {
     var s = selDe(p);
-    if (pagoDe(p, chave)) return;
+    if (pagoDe(p, chave) || canceladaItem(p, chave)) return;
     if (marcado) s.chaves[chave] = true; else delete s.chaves[chave];
     desenharPedidos();
   }
@@ -775,7 +804,7 @@
   }
   // formas de pagamento: uma vez só, embaixo, para a soma dos itens marcados (uma pessoa por vez)
   function blocoFechar(p) {
-    if (valorPago(p) >= p.total) return null;
+    if (valorPago(p) >= totalVivo(p)) return null;
     var s = selDe(p), marcadas = selecionadas(p);
     var soma = marcadas.reduce(function (t, u) { return t + u.linha.centavos; }, 0);
     var formas = el('div', { cls: 'formas', role: 'group', 'aria-label': 'Forma de pagamento' }, FORMAS.map(function (f) {
@@ -813,6 +842,16 @@
         var g = (p.pag && p.pag[u.chave]) || {};
         var paga = !!g.pago, marcada = !!selDe(p).chaves[u.chave];
         var rot = '1× ' + nomeLinha(u.linha) + (u.linha.qtd > 1 ? ' (' + (u.k + 1) + ' de ' + u.linha.qtd + ')' : '');
+        if (canceladaItem(p, u.chave)) {
+          var morta = el('input', { type: 'checkbox', disabled: '', 'aria-label': 'Item cancelado: ' + rot });
+          lista.appendChild(el('li', { cls: 'pg cancelada', 'data-item': u.chave }, [
+            morta,
+            el('span', { cls: 'nome-pg', text: rot }),
+            el('span', { cls: 'preco-pg', text: dinheiro(u.linha.centavos) }),
+            el('div', { cls: 'forma-paga', text: 'Item cancelado' })
+          ]));
+          return;
+        }
         var fech = paga ? (p.fechamentos || []).find(function (x) { return x.n === g.fech; }) : null;
         var caixa = el('input', { type: 'checkbox', 'aria-label': (paga ? 'Já pago: ' : 'Marcar para pagar: ') + rot, on: { change: function (e) { marcarSelecao(p, u.chave, e.target.checked); } } });
         caixa.checked = paga || marcada;
@@ -843,8 +882,8 @@
         : identificacao(p),
       lista,
       p.obs ? el('div', { cls: 'nota', text: 'Obs.: ' + p.obs }) : null,
-      el('div', { cls: 'soma' }, [el('span', { text: 'Total' }), el('span', { text: dinheiro(p.total) })]),
-      pago ? el('div', { cls: 'pg-resumo', text: pago >= p.total ? 'Tudo pago · ' + dinheiro(pago) : 'Pago ' + dinheiro(pago) + ' · Falta ' + dinheiro(p.total - pago) }) : null,
+      el('div', { cls: 'soma' }, [el('span', { text: 'Total' }), el('span', { text: dinheiro(CLIENTE || cancelado ? p.total : totalVivo(p)) })]),
+      pago ? el('div', { cls: 'pg-resumo', text: pago >= totalVivo(p) ? 'Tudo pago · ' + dinheiro(pago) : 'Pago ' + dinheiro(pago) + ' · Falta ' + dinheiro(totalVivo(p) - pago) }) : null,
       CLIENTE || cancelado ? null : blocoFechamentos(p),
       CLIENTE || cancelado ? null : blocoFechar(p),
       situacao ? el('div', { cls: 'nota situacao ' + p.nuvem, text: situacao }) : null,
@@ -858,7 +897,10 @@
         ? el('button', { type: 'button', cls: 'principal', text: 'Entregue', 'aria-label': 'Marcar como entregue: ' + rotuloMesa(p.mesa), on: { click: function () { entregar(p.id); } } })
         : el('button', { type: 'button', cls: 'secundario', text: 'Voltar para abertos', 'aria-label': 'Voltar para abertos: ' + rotuloMesa(p.mesa), on: { click: function () { voltarParaAbertos(p.id); } } }),
       aberto && !CLIENTE
-        ? el('button', { type: 'button', cls: 'secundario cancelar-pedido', text: 'Cancelar pedido', 'aria-label': 'Cancelar pedido: ' + rotuloMesa(p.mesa), on: { click: function () { pedirCancelar(p); } } })
+        ? el('div', { cls: 'cancelar-duplo' }, [
+          el('button', { type: 'button', cls: 'secundario cancelar-pedido', text: 'Cancelar comanda', 'aria-label': 'Cancelar a comanda toda: ' + rotuloMesa(p.mesa), on: { click: function () { pedirCancelar(p); } } }),
+          el('button', { type: 'button', cls: 'secundario cancelar-item', text: 'Cancelar item', 'aria-label': 'Cancelar os itens marcados: ' + rotuloMesa(p.mesa), on: { click: function () { pedirCancelarItens(p); } } })
+        ])
         : null
     ]);
     // tocar no cartão tira a marca "Novo"
@@ -883,7 +925,7 @@
     return svg;
   }
   function abrirPix(p, valor) {
-    valor = valor || p.total;
+    valor = valor || totalVivo(p);
     var codigo = PIX_OK ? window.PixQR.codigoPix(valor) : '';
     var matriz = codigo ? window.PixQR.matrizQR(codigo) : null;
     if (!matriz) { avisar('Não deu para montar o Pix deste pedido.', true); return; }
@@ -970,7 +1012,7 @@
   $('nome').addEventListener('input', function () { rascunho.nome = $('nome').value.slice(0, 40); guardarRascunho(); });
   $('chamar-garcom').addEventListener('click', function () { if (CLIENTE) chamarGarcom(); });
   $('cancelar-nao').addEventListener('click', function () { $('cancelar').close(); });
-  $('cancelar-sim').addEventListener('click', function () { var id = cancelandoId; cancelandoId = ''; $('cancelar').close(); cancelar(id); });
+  $('cancelar-sim').addEventListener('click', function () { var id = cancelandoId, itens = cancelandoItens; cancelandoId = ''; cancelandoItens = false; $('cancelar').close(); if (itens) cancelarItens(id); else cancelar(id); });
   $('enviar').addEventListener('click', function () {
     var p = enviar();
     if (!p) return;
@@ -1175,6 +1217,32 @@
         $('cancelados').querySelector('[data-id="' + p5.id + '"] .cancel-etq') !== null && guardado().some(function (x) { return x.id === p5.id && x.status === 'cancelado'; }) && $('sem-cancelados').hidden);
       limparEntregues();
       ok('cancelar: "Limpar entregues" não apaga o cancelado', !!achar(p5.id));
+
+      // cancelar item (painel): só os itens marcados saem da conta; a comanda continua aberta
+      botaoItem('Ice Ninho', '').click(); botaoItem('Ice Ninho', '').click(); botaoItem('Ice Ninho', '').click(); botaoMesa('7').click();
+      var p7 = enviar();
+      var cartao7 = '#abertos [data-id="' + p7.id + '"]';
+      ok('cancelar item: cada cartão aberto tem dois botões, Cancelar comanda e Cancelar item', !!document.querySelector(cartao7 + ' .cancelar-duplo .cancelar-pedido') && !!document.querySelector(cartao7 + ' .cancelar-duplo .cancelar-item'));
+      document.querySelector(cartao7 + ' .cancelar-item').click();
+      ok('cancelar item: sem item marcado pede para marcar e não abre a janela', !$('cancelar').open && /Marque o item/.test($('aviso').textContent));
+      marcarSelecao(p7, '0-0', true);
+      document.querySelector(cartao7 + ' .cancelar-item').click();
+      ok('cancelar item: com um item marcado pede confirmação', $('cancelar').open && $('cancelar-titulo').textContent === 'Cancelar este item?' && /Ice Ninho/.test($('cancelar-texto').textContent) && $('cancelar-sim').textContent === 'Cancelar item');
+      $('cancelar-nao').click();
+      ok('cancelar item: "Voltar" não cancela nada', !p7.canc && totalVivo(p7) === 4500);
+      document.querySelector(cartao7 + ' .cancelar-item').click(); $('cancelar-sim').click();
+      ok('cancelar item: confirmado, o item fica riscado e o total cai para R$ 30,00; a comanda continua aberta', canceladaItem(p7, '0-0') && p7.status === 'aberto' && totalVivo(p7) === 3000 &&
+        document.querySelectorAll(cartao7 + ' li.pg.cancelada').length === 1 && /30,00/.test(document.querySelector(cartao7 + ' .soma').textContent) && guardado().some(function (x) { return x.id === p7.id && x.canc && x.canc['0-0']; }));
+      marcarSelecao(p7, '0-0', true);
+      ok('cancelar item: item cancelado não pode ser marcado de novo', selecionadas(p7).length === 0);
+      marcarSelecao(p7, '0-1', true); escolherForma(p7, 'dinheiro'); fecharPessoa(p7);
+      marcarSelecao(p7, '0-2', true); escolherForma(p7, 'pix'); fecharPessoa(p7);
+      ok('cancelar item: o resumo usa o total sem o item cancelado ("Tudo pago · R$ 30,00")', /Tudo pago · R\$ 30,00/.test(document.querySelector(cartao7 + ' .pg-resumo').textContent) && !document.querySelector(cartao7 + ' .fechamento'));
+      desfazerFechamento(p7, 2); marcarSelecao(p7, '0-2', true);
+      document.querySelector(cartao7 + ' .cancelar-item').click(); $('cancelar-sim').click();
+      desfazerFechamento(p7, 1); marcarSelecao(p7, '0-1', true);
+      document.querySelector(cartao7 + ' .cancelar-item').click(); $('cancelar-sim').click();
+      ok('cancelar item: cancelando todos os itens a comanda inteira vira Cancelada', p7.status === 'cancelado' && $('cancelados').querySelector('[data-id="' + p7.id + '"] .cancel-etq') !== null);
 
       var original = Storage.prototype.setItem;
       Storage.prototype.setItem = function () { throw new Error('cheio'); };
