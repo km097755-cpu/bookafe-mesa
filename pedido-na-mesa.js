@@ -750,6 +750,19 @@
     if ($('nome').value !== rascunho.nome) $('nome').value = rascunho.nome;
   }
 
+  // painel: quem atende (garçom/garçonete) e o nome do cliente, para a atendente digitar ou corrigir; fica só neste notebook
+  function campoId(rotulo, valor, onde, dica) {
+    var c = el('input', { type: 'text', cls: 'id-campo', maxlength: '40', placeholder: dica, 'aria-label': rotulo, on: { input: function (e) { onde(e.target.value.slice(0, 40)); } } });
+    c.value = valor || '';
+    return el('label', { cls: 'id-linha' }, [el('span', { text: rotulo }), c]);
+  }
+  function identificacao(p) {
+    return el('div', { cls: 'identifica' }, [
+      campoId('Garçom(a)', p.garcom, function (v) { p.garcom = v; guardarPedidos(); }, 'quem atende'),
+      campoId('Cliente', p.nome, function (v) { p.nome = v; guardarPedidos(); }, 'nome do cliente')
+    ]);
+  }
+
   // lista de pessoas que já fecharam a conta deste pedido (com "Desfazer" para corrigir engano)
   function blocoFechamentos(p) {
     if (!(p.fechamentos && p.fechamentos.length)) return null;
@@ -775,6 +788,10 @@
         ? el('div', { cls: 'formas', role: 'group', 'aria-label': 'Crédito ou débito' }, TIPOS_CARTAO.map(function (t) {
           return el('button', { type: 'button', 'data-tipo': t[0], 'aria-pressed': String(s.tipo === t[0]), text: t[1], on: { click: function () { escolherTipo(p, t[0]); } } });
         }))
+        : null,
+      // com Pix escolhido, o QR sai com a soma dos itens marcados (no lugar do antigo botão "Cobrar no Pix")
+      s.forma === 'pix' && marcadas.length && PIX_OK
+        ? el('button', { type: 'button', cls: 'secundario pix', text: 'Mostrar QR do Pix · ' + dinheiro(soma), on: { click: function () { abrirPix(p, soma); } } })
         : null,
       el('button', { type: 'button', cls: 'principal confirmar-pagamento', text: marcadas.length ? 'Fechar conta · ' + dinheiro(soma) : 'Fechar conta', 'aria-label': 'Fechar a conta desta pessoa', on: { click: function () { fecharPessoa(p); } } })
     ]);
@@ -821,7 +838,9 @@
         cancelado ? el('span', { cls: 'cancel-etq', text: 'CANCELADO' }) : null,
         el('span', { cls: 'hora', text: aberto ? hhmm(p.hora) + ' · ' + haQuanto(p.hora) : cancelado ? 'pedido ' + hhmm(p.hora) + ' · cancelado ' + hhmm(p.canceladoEm || p.hora) : 'pedido ' + hhmm(p.hora) + ' · entregue ' + hhmm(p.entregueEm || p.hora) })
       ]),
-      p.nome ? el('div', { cls: 'nome-cli', text: p.nome }) : null,
+      CLIENTE || cancelado
+        ? ((p.garcom || p.nome) ? el('div', { cls: 'nome-cli', text: [p.nome, p.garcom ? 'Garçom(a): ' + p.garcom : ''].filter(Boolean).join(' · ') }) : null)
+        : identificacao(p),
       lista,
       p.obs ? el('div', { cls: 'nota', text: 'Obs.: ' + p.obs }) : null,
       el('div', { cls: 'soma' }, [el('span', { text: 'Total' }), el('span', { text: dinheiro(p.total) })]),
@@ -838,9 +857,6 @@
         : aberto
         ? el('button', { type: 'button', cls: 'principal', text: 'Entregue', 'aria-label': 'Marcar como entregue: ' + rotuloMesa(p.mesa), on: { click: function () { entregar(p.id); } } })
         : el('button', { type: 'button', cls: 'secundario', text: 'Voltar para abertos', 'aria-label': 'Voltar para abertos: ' + rotuloMesa(p.mesa), on: { click: function () { voltarParaAbertos(p.id); } } }),
-      PIX_OK && !CLIENTE && !cancelado
-        ? el('button', { type: 'button', cls: 'secundario pix', text: 'Cobrar no Pix', 'aria-label': 'Cobrar no Pix: ' + rotuloMesa(p.mesa) + ', ' + dinheiro(p.total), on: { click: function () { abrirPix(p); } } })
-        : null,
       aberto && !CLIENTE
         ? el('button', { type: 'button', cls: 'secundario cancelar-pedido', text: 'Cancelar pedido', 'aria-label': 'Cancelar pedido: ' + rotuloMesa(p.mesa), on: { click: function () { pedirCancelar(p); } } })
         : null
@@ -866,13 +882,14 @@
     svg.appendChild(caminho);
     return svg;
   }
-  function abrirPix(p) {
-    var codigo = PIX_OK ? window.PixQR.codigoPix(p.total) : '';
+  function abrirPix(p, valor) {
+    valor = valor || p.total;
+    var codigo = PIX_OK ? window.PixQR.codigoPix(valor) : '';
     var matriz = codigo ? window.PixQR.matrizQR(codigo) : null;
     if (!matriz) { avisar('Não deu para montar o Pix deste pedido.', true); return; }
     codigoPixAtual = codigo;
     $('pix-titulo').textContent = 'Pix · ' + rotuloMesa(p.mesa);
-    $('pix-valor').textContent = dinheiro(p.total);
+    $('pix-valor').textContent = dinheiro(valor);
     $('pix-quem').textContent = window.PIX.nome + ' · CNPJ ' + window.PixQR.cnpjFormatado(window.PIX.chave);
     var caixa = $('pix-qr');
     caixa.textContent = '';
@@ -984,7 +1001,8 @@
     function () { return pedidos.some(function (p) { return p.status === 'entregue'; }); },
     limparEntregues);
   // "há X min" anda sozinho enquanto a lista está na tela
-  setInterval(function () { if (!$('tela-pedidos').hidden) desenharPedidos(); }, 30000);
+  // (não redesenha enquanto a atendente digita garçom/nome, senão o campo perde o foco)
+  setInterval(function () { if (!$('tela-pedidos').hidden && !(document.activeElement && document.activeElement.classList.contains('id-campo'))) desenharPedidos(); }, 30000);
 
   if (CLIENTE) {
     document.body.classList.add('cliente');
@@ -1115,9 +1133,13 @@
       ok('Sem WhatsApp: nenhum botão nem texto de WhatsApp na tela', typeof window.abrirWhatsApp === 'undefined' && document.body.innerHTML.toLowerCase().indexOf('whatsapp') === -1);
       var mq = PQ.matrizQR(PQ.codigoPix(3450));
       ok('Pix: QR Code de 49 x 49 com os três cantos', mq && mq.length === 49 && mq.every(function (l) { return l.length === 49; }) && mq[3][3] && mq[3][45] && mq[45][3] && !mq[1][1] && mq[0][0] && !mq[7][7] && mq[41][8]);
-      var botaoPix = $('abertos').querySelector('[data-id="' + p3.id + '"] .pix');
+      var cartaoP3 = function () { return $('abertos').querySelector('[data-id="' + p3.id + '"]'); };
+      var semBotaoPix = !cartaoP3().querySelector('.pix');
+      [].slice.call(cartaoP3().querySelectorAll('li.pg input:not(:disabled)')).forEach(function (c) { if (!c.checked) c.click(); });
+      cartaoP3().querySelector('[data-forma="pix"]').click();
+      var botaoPix = cartaoP3().querySelector('.pix');
       if (botaoPix) botaoPix.click();
-      ok('Pix: botão abre a janela com valor, recebedor e QR Code', !!botaoPix && $('pix').open && $('pix-valor').textContent === dinheiro(p3.total) && $('pix-titulo').textContent === 'Pix · Mesa 2' && $('pix-quem').textContent === 'BOMFIM GARCIA LTDA · CNPJ 18.716.420/0001-34' && $('pix-qr').querySelector('svg path') !== null && codigoPixAtual === PQ.codigoPix(p3.total));
+      ok('Pix: sem botão "Cobrar no Pix" solto; com Pix escolhido o botão do QR abre a janela com valor, recebedor e QR Code', semBotaoPix && !!botaoPix && $('pix').open && $('pix-valor').textContent === dinheiro(p3.total) && $('pix-titulo').textContent === 'Pix · Mesa 2' && $('pix-quem').textContent === 'BOMFIM GARCIA LTDA · CNPJ 18.716.420/0001-34' && $('pix-qr').querySelector('svg path') !== null && codigoPixAtual === PQ.codigoPix(p3.total));
       $('pix-fechar').click();
       ok('Pix: fechar volta para a lista sem mexer no pedido', !$('pix').open && achar(p3.id).status === 'aberto' && guardado().length === pedidos.length);
 
