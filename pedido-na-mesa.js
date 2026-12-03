@@ -285,24 +285,24 @@
   function chamarGarcom() {
     var b = $('chamar-garcom');
     if (!NUVEM) { avisar('Os pedidos pela internet ainda não estão ligados. Chame o atendente.', true); return Promise.resolve(false); }
-    if (Date.now() - ultimoChamado < 60000) { avisar('O garçom já foi avisado. Aguarde um instante.'); return Promise.resolve(false); }
+    if (Date.now() - ultimoChamado < 60000) { avisar('O atendente já foi avisado. Aguarde um instante.'); return Promise.resolve(false); }
     var id = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
     var fields = { id: { stringValue: id }, mesa: { stringValue: MESA_FIXA }, criadoEm: { timestampValue: new Date().toISOString() }, estado: { stringValue: 'novo' } };
     var nome = rascunho.nome.trim().slice(0, 40);
     if (nome) fields.nome = { stringValue: nome };
-    b.disabled = true; b.textContent = 'Chamando...';
-    var volta = function () { b.disabled = false; b.textContent = 'Chamar o garçom'; };
+    b.disabled = true; b.textContent = 'Solicitando...';
+    var volta = function () { b.disabled = false; b.textContent = 'Solicitar Atendente'; };
     return chamar(comChave(NUVEM.fs + '/v1/' + DB + '/chamados?documentId=' + encodeURIComponent(id)), { metodo: 'POST', corpo: { fields: fields } })
       .then(function (r) { return r.ok || r.status === 409; }, function () { return false; })
       .then(function (ok) {
         if (ok) {
           ultimoChamado = Date.now();
-          b.textContent = 'Garçom chamado';
-          avisar('Pronto! O garçom foi avisado e já vai até a mesa.');
+          b.textContent = 'Atendente solicitado';
+          avisar('Pronto! O atendente foi avisado e já vai até a mesa.');
           setTimeout(volta, 60000);
         } else {
           volta();
-          avisar('Não deu para chamar o garçom. Tente de novo.', true);
+          avisar('Não deu para solicitar o atendente. Tente de novo.', true);
         }
         return ok;
       });
@@ -508,7 +508,7 @@
       .forEach(function (x) {
         caixa.appendChild(el('div', { cls: 'chamado', role: 'alert', 'data-id': x.id }, [
           el('span', { cls: 'etq', text: 'CHAMADO' }),
-          el('span', { cls: 'texto', text: rotuloMesa(x.mesa) + (x.nome ? ' · ' + x.nome : '') + ' chama o garçom' }),
+          el('span', { cls: 'texto', text: rotuloMesa(x.mesa) + (x.nome ? ' · ' + x.nome : '') + ' solicita atendente' }),
           el('span', { cls: 'quando', text: haQuanto(x.hora) }),
           el('button', { type: 'button', text: 'Atendido', 'aria-label': 'Atendido: ' + rotuloMesa(x.mesa), on: { click: function () { atenderChamado(x.id); } } })
         ]));
