@@ -8,4 +8,4 @@
 // NUNCA coloque aqui a senha do administrador nem chave de conta de serviço. Quem protege os pedidos são as regras do
 // Firestore (regras-do-firestore.rules) e o login.
 // Vazio = desligado: o cliente vê "pedidos pela internet ainda não estão ligados" e o painel abre sem login (só local).
-window.NUVEM = { projeto: '', chave: '' };
+window.NUVEM = { projeto: 'bookafe-mesa', chave: 'AIzaSyBub8EgtUVbELCdyeubMCZdZql2b30Fn9o' };
