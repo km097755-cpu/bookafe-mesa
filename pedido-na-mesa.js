@@ -581,8 +581,13 @@
     $('cancelar-aviso').textContent = pagos ? 'Atenção: já há ' + pagos + (pagos === 1 ? ' item' : ' itens') + ' com pagamento confirmado (' + dinheiro(valorPago(p)) + ').' : '';
     if (!$('cancelar').open) $('cancelar').showModal();
   }
-  // pagamento por item: uma linha por unidade, para quem paga separado itens iguais
+  // pagamento por pessoa: uma linha por unidade (para itens iguais pagos por pessoas diferentes). A atendente marca os itens
+  // de UMA pessoa, vê a soma, escolhe a forma (dinheiro, cartão crédito/débito ou Pix) e faz um único fechamento.
   var FORMAS = [['dinheiro', 'Dinheiro'], ['cartao', 'Cartão'], ['pix', 'Pix']];
+  var TIPOS_CARTAO = [['credito', 'Crédito'], ['debito', 'Débito']];
+  var ROTULO_FORMA = { dinheiro: 'Dinheiro', pix: 'Pix', credito: 'Cartão de crédito', debito: 'Cartão de débito' };
+  var selecao = {};   // id do pedido -> { chaves: { '0-1': true }, forma: '', tipo: '' } (só na tela, ainda não é pagamento)
+  function selDe(p) { return selecao[p.id] || (selecao[p.id] = { chaves: {}, forma: '', tipo: '' }); }
   function unidades(p) {
     var u = [];
     p.itens.forEach(function (l, i) { for (var k = 0; k < l.qtd; k++) u.push({ chave: i + '-' + k, linha: l, k: k }); });
@@ -590,16 +595,38 @@
   }
   function pagoDe(p, chave) { return !!(p.pag && p.pag[chave] && p.pag[chave].pago); }
   function valorPago(p) { return unidades(p).reduce(function (s, u) { return s + (pagoDe(p, u.chave) ? u.linha.centavos : 0); }, 0); }
-  function escolherForma(p, chave, forma) {
-    p.pag = p.pag || {};
-    p.pag[chave] = { forma: forma, pago: !!(p.pag[chave] && p.pag[chave].pago) };
-    guardarPedidos(); desenharPedidos();
+  function selecionadas(p) { var s = selDe(p); return unidades(p).filter(function (u) { return s.chaves[u.chave] && !pagoDe(p, u.chave); }); }
+  function marcarSelecao(p, chave, marcado) {
+    var s = selDe(p);
+    if (pagoDe(p, chave)) return;
+    if (marcado) s.chaves[chave] = true; else delete s.chaves[chave];
+    desenharPedidos();
   }
-  function confirmarPagamento(p, chave, pago) {
-    var g = p.pag && p.pag[chave];
-    if (pago && !(g && g.forma)) { avisar('Escolha antes a forma: dinheiro, cartão ou Pix.', true); desenharPedidos(); return; }
+  function escolherForma(p, forma) { var s = selDe(p); s.forma = forma; if (forma !== 'cartao') s.tipo = ''; desenharPedidos(); }
+  function escolherTipo(p, tipo) { selDe(p).tipo = tipo; desenharPedidos(); }
+  // fecha a conta da pessoa: os itens marcados ficam pagos, na forma escolhida, e entram na lista de fechamentos do pedido
+  function fecharPessoa(p) {
+    var s = selDe(p), marcadas = selecionadas(p);
+    if (!marcadas.length) { avisar('Marque os itens que esta pessoa vai pagar.', true); return false; }
+    if (!s.forma) { avisar('Escolha a forma: dinheiro, cartão ou Pix.', true); return false; }
+    if (s.forma === 'cartao' && !s.tipo) { avisar('Escolha crédito ou débito.', true); return false; }
+    var forma = s.forma === 'cartao' ? s.tipo : s.forma;
+    var valor = marcadas.reduce(function (t, u) { return t + u.linha.centavos; }, 0);
+    p.fechamentos = p.fechamentos || [];
+    var n = p.fechamentos.reduce(function (m, f) { return Math.max(m, f.n); }, 0) + 1;
     p.pag = p.pag || {};
-    p.pag[chave] = { forma: g ? g.forma : '', pago: pago };
+    marcadas.forEach(function (u) { p.pag[u.chave] = { pago: true, fech: n }; });
+    p.fechamentos.push({ n: n, forma: forma, centavos: valor, chaves: marcadas.map(function (u) { return u.chave; }), em: new Date().toISOString() });
+    delete selecao[p.id];
+    guardarPedidos(); desenharPedidos();
+    avisar('Pessoa ' + n + ': ' + dinheiro(valor) + ' · ' + ROTULO_FORMA[forma] + '.');
+    return true;
+  }
+  function desfazerFechamento(p, n) {
+    var f = (p.fechamentos || []).find(function (x) { return x.n === n; });
+    if (!f) return;
+    f.chaves.forEach(function (c) { if (p.pag) delete p.pag[c]; });
+    p.fechamentos = p.fechamentos.filter(function (x) { return x.n !== n; });
     guardarPedidos(); desenharPedidos();
   }
   function entregar(id) {
@@ -723,6 +750,36 @@
     if ($('nome').value !== rascunho.nome) $('nome').value = rascunho.nome;
   }
 
+  // lista de pessoas que já fecharam a conta deste pedido (com "Desfazer" para corrigir engano)
+  function blocoFechamentos(p) {
+    if (!(p.fechamentos && p.fechamentos.length)) return null;
+    return el('ul', { cls: 'fechados', 'aria-label': 'Contas fechadas' }, p.fechamentos.map(function (f) {
+      return el('li', null, [
+        el('span', { text: 'Pessoa ' + f.n + ' · ' + ROTULO_FORMA[f.forma] + ' · ' + dinheiro(f.centavos) }),
+        el('button', { type: 'button', cls: 'desfazer', text: 'Desfazer', 'aria-label': 'Desfazer o fechamento da pessoa ' + f.n, on: { click: function () { desfazerFechamento(p, f.n); } } })
+      ]);
+    }));
+  }
+  // formas de pagamento: uma vez só, embaixo, para a soma dos itens marcados (uma pessoa por vez)
+  function blocoFechar(p) {
+    if (valorPago(p) >= p.total) return null;
+    var s = selDe(p), marcadas = selecionadas(p);
+    var soma = marcadas.reduce(function (t, u) { return t + u.linha.centavos; }, 0);
+    var formas = el('div', { cls: 'formas', role: 'group', 'aria-label': 'Forma de pagamento' }, FORMAS.map(function (f) {
+      return el('button', { type: 'button', 'data-forma': f[0], 'aria-pressed': String(s.forma === f[0]), text: f[1], on: { click: function () { escolherForma(p, f[0]); } } });
+    }));
+    return el('div', { cls: 'fechamento' }, [
+      el('div', { cls: 'sel-resumo', text: marcadas.length ? 'Marcados: ' + marcadas.length + (marcadas.length === 1 ? ' item' : ' itens') + ' · ' + dinheiro(soma) : 'Marque os itens de uma pessoa para fechar a conta dela.' }),
+      formas,
+      s.forma === 'cartao'
+        ? el('div', { cls: 'formas', role: 'group', 'aria-label': 'Crédito ou débito' }, TIPOS_CARTAO.map(function (t) {
+          return el('button', { type: 'button', 'data-tipo': t[0], 'aria-pressed': String(s.tipo === t[0]), text: t[1], on: { click: function () { escolherTipo(p, t[0]); } } });
+        }))
+        : null,
+      el('button', { type: 'button', cls: 'principal confirmar-pagamento', text: marcadas.length ? 'Fechar conta · ' + dinheiro(soma) : 'Fechar conta', 'aria-label': 'Fechar a conta desta pessoa', on: { click: function () { fecharPessoa(p); } } })
+    ]);
+  }
+
   function cartao(p) {
     var aberto = p.status === 'aberto', cancelado = p.status === 'cancelado';
     var lista = el('ul');
@@ -734,19 +791,20 @@
         ]));
       });
     } else {
-      // painel: uma linha por unidade, com a caixa "pago" na frente e a forma de pagamento embaixo
+      // painel: uma linha por unidade, com a caixa na frente (marca quem vai pagar junto); a forma de pagamento fica embaixo do cartão
       unidades(p).forEach(function (u) {
         var g = (p.pag && p.pag[u.chave]) || {};
+        var paga = !!g.pago, marcada = !!selDe(p).chaves[u.chave];
         var rot = '1× ' + nomeLinha(u.linha) + (u.linha.qtd > 1 ? ' (' + (u.k + 1) + ' de ' + u.linha.qtd + ')' : '');
-        var caixa = el('input', { type: 'checkbox', 'aria-label': 'Pagamento confirmado: ' + rot, on: { change: function (e) { confirmarPagamento(p, u.chave, e.target.checked); } } });
-        caixa.checked = !!g.pago;
-        lista.appendChild(el('li', { cls: 'pg' + (g.pago ? ' pago' : ''), 'data-item': u.chave }, [
+        var fech = paga ? (p.fechamentos || []).find(function (x) { return x.n === g.fech; }) : null;
+        var caixa = el('input', { type: 'checkbox', 'aria-label': (paga ? 'Já pago: ' : 'Marcar para pagar: ') + rot, on: { change: function (e) { marcarSelecao(p, u.chave, e.target.checked); } } });
+        caixa.checked = paga || marcada;
+        if (paga) caixa.disabled = true;
+        lista.appendChild(el('li', { cls: 'pg' + (paga ? ' pago' : ''), 'data-item': u.chave }, [
           caixa,
           el('span', { cls: 'nome-pg', text: rot }),
           el('span', { cls: 'preco-pg', text: dinheiro(u.linha.centavos) }),
-          el('div', { cls: 'formas', role: 'group', 'aria-label': 'Forma de pagamento: ' + rot }, FORMAS.map(function (f) {
-            return el('button', { type: 'button', 'data-forma': f[0], 'aria-pressed': String(g.forma === f[0]), text: f[1], on: { click: function () { escolherForma(p, u.chave, f[0]); } } });
-          }))
+          fech ? el('div', { cls: 'forma-paga', text: 'Pessoa ' + fech.n + ' · ' + ROTULO_FORMA[fech.forma] }) : null
         ]));
       });
     }
@@ -768,6 +826,8 @@
       p.obs ? el('div', { cls: 'nota', text: 'Obs.: ' + p.obs }) : null,
       el('div', { cls: 'soma' }, [el('span', { text: 'Total' }), el('span', { text: dinheiro(p.total) })]),
       pago ? el('div', { cls: 'pg-resumo', text: pago >= p.total ? 'Tudo pago · ' + dinheiro(pago) : 'Pago ' + dinheiro(pago) + ' · Falta ' + dinheiro(p.total - pago) }) : null,
+      CLIENTE || cancelado ? null : blocoFechamentos(p),
+      CLIENTE || cancelado ? null : blocoFechar(p),
       situacao ? el('div', { cls: 'nota situacao ' + p.nuvem, text: situacao }) : null,
       CLIENTE && p.nuvem === 'falhou'
         ? el('button', { type: 'button', cls: 'principal', text: 'Tentar enviar de novo', on: { click: function () { mandarParaNuvem(p); } } })
@@ -1009,7 +1069,7 @@
       ok('balcão aparece como Balcão', cartoes[1].querySelector('.mesa').textContent === 'Balcão' && p2.total === 1050);
       ok('mostra há quanto tempo', cartoes[0].querySelector('.hora').textContent.indexOf('há 5 min') !== -1);
 
-      cartoes[0].querySelector('button.principal').click();
+      cartoes[0].querySelector('button[aria-label^="Marcar como entregue"]').click();
       ok('entregue sai dos abertos', $('abertos').children.length === 1 && $('entregues').children.length === 1 && $('conta-abertos').textContent === '1' && guardado().filter(function (p) { return p.status === 'entregue'; }).length === 1);
       $('entregues').querySelector('button.secundario').click();
       ok('voltar para abertos', $('abertos').children.length === 2 && $('entregues').children.length === 0);
@@ -1061,19 +1121,31 @@
       $('pix-fechar').click();
       ok('Pix: fechar volta para a lista sem mexer no pedido', !$('pix').open && achar(p3.id).status === 'aberto' && guardado().length === pedidos.length);
 
-      // pagamento por item e cancelar pedido (painel)
+      // pagamento por pessoa e cancelar pedido (painel)
       botaoItem('Ice Ninho', '').click(); botaoItem('Ice Ninho', '').click(); botaoItem('Ice Ninho', '').click(); botaoMesa('6').click();
       var p5 = enviar();
       var cartao5 = '#abertos [data-id="' + p5.id + '"]';
-      ok('pagamento por item: 3 unidades iguais viram 3 linhas, cada uma com caixa e Dinheiro/Cartão/Pix', unidades(p5).length === 3 && document.querySelectorAll(cartao5 + ' li.pg').length === 3 &&
-        Array.prototype.every.call(document.querySelectorAll(cartao5 + ' li.pg'), function (li) { return li.querySelector('input[type="checkbox"]') && li.querySelectorAll('.formas button').length === 3; }));
-      escolherForma(p5, '0-1', 'pix'); confirmarPagamento(p5, '0-0', true); // a 1ª não tem forma: barrada
-      ok('pagamento por item: sem escolher a forma não confirma', !pagoDe(p5, '0-0') && $('aviso').classList.contains('erro') && /Escolha antes/.test($('aviso').textContent));
-      confirmarPagamento(p5, '0-1', true);
-      ok('pagamento por item: só a unidade escolhida fica paga; as outras iguais continuam em aberto', pagoDe(p5, '0-1') && !pagoDe(p5, '0-0') && !pagoDe(p5, '0-2') && valorPago(p5) === 1500);
-      ok('pagamento por item: resumo "Pago / Falta" na tela e a forma fica guardada', /Pago R\$ 15,00 · Falta R\$ 30,00/.test(document.querySelector(cartao5 + ' .pg-resumo').textContent) && guardado().some(function (x) { return x.id === p5.id && x.pag['0-1'].forma === 'pix' && x.pag['0-1'].pago; }));
+      ok('pagamento: 3 unidades iguais viram 3 linhas, só com a caixa (a forma de pagamento não fica em cada item)', unidades(p5).length === 3 && document.querySelectorAll(cartao5 + ' li.pg').length === 3 &&
+        Array.prototype.every.call(document.querySelectorAll(cartao5 + ' li.pg'), function (li) { return li.querySelector('input[type="checkbox"]') && li.querySelectorAll('button').length === 0; }));
+      ok('pagamento: Dinheiro / Cartão / Pix aparecem uma vez só, embaixo do cartão', document.querySelectorAll(cartao5 + ' .fechamento [data-forma]').length === 3 &&
+        Array.prototype.map.call(document.querySelectorAll(cartao5 + ' .fechamento [data-forma]'), function (b) { return b.textContent; }).join() === 'Dinheiro,Cartão,Pix');
+      marcarSelecao(p5, '0-1', true); marcarSelecao(p5, '0-2', true);
+      ok('pagamento: marcar itens soma o valor da pessoa', /Marcados: 2 itens · R\$ 30,00/.test(document.querySelector(cartao5 + ' .sel-resumo').textContent) && /Fechar conta · R\$ 30,00/.test(document.querySelector(cartao5 + ' .confirmar-pagamento').textContent));
+      ok('pagamento: fechar sem escolher a forma é barrado', fecharPessoa(p5) === false && /Escolha a forma/.test($('aviso').textContent) && valorPago(p5) === 0);
+      escolherForma(p5, 'cartao');
+      ok('pagamento: Cartão pede crédito ou débito', document.querySelectorAll(cartao5 + ' [data-tipo]').length === 2 && fecharPessoa(p5) === false && /crédito ou débito/.test($('aviso').textContent) && valorPago(p5) === 0);
+      escolherTipo(p5, 'credito');
+      ok('pagamento: fechar a pessoa 1 (cartão de crédito) paga só os itens marcados', fecharPessoa(p5) === true && pagoDe(p5, '0-1') && pagoDe(p5, '0-2') && !pagoDe(p5, '0-0') && valorPago(p5) === 3000 &&
+        p5.fechamentos.length === 1 && p5.fechamentos[0].forma === 'credito' && p5.fechamentos[0].centavos === 3000);
+      ok('pagamento: resumo "Pago / Falta", fechamento listado e item pago travado na tela', /Pago R\$ 30,00 · Falta R\$ 15,00/.test(document.querySelector(cartao5 + ' .pg-resumo').textContent) &&
+        /Pessoa 1 · Cartão de crédito · R\$ 30,00/.test(document.querySelector(cartao5 + ' .fechados').textContent) && document.querySelectorAll(cartao5 + ' li.pg.pago input:disabled').length === 2 &&
+        guardado().some(function (x) { return x.id === p5.id && x.fechamentos && x.fechamentos[0].forma === 'credito'; }));
+      marcarSelecao(p5, '0-0', true); escolherForma(p5, 'pix');
+      ok('pagamento: pessoa 2 em Pix fecha o que falta e o pedido fica "Tudo pago"', fecharPessoa(p5) === true && valorPago(p5) === 4500 && /Tudo pago/.test(document.querySelector(cartao5 + ' .pg-resumo').textContent) && !document.querySelector(cartao5 + ' .fechamento'));
+      desfazerFechamento(p5, 2);
+      ok('pagamento: "Desfazer" volta o item da pessoa 2 para em aberto', !pagoDe(p5, '0-0') && valorPago(p5) === 3000 && p5.fechamentos.length === 1 && !!document.querySelector(cartao5 + ' .fechamento'));
       document.querySelector(cartao5 + ' .cancelar-pedido').click();
-      ok('cancelar: abre a janela de confirmação e avisa do item já pago', $('cancelar').open && !$('cancelar-aviso').hidden && /1 item/.test($('cancelar-aviso').textContent));
+      ok('cancelar: abre a janela de confirmação e avisa dos itens já pagos', $('cancelar').open && !$('cancelar-aviso').hidden && /2 itens/.test($('cancelar-aviso').textContent));
       $('cancelar-nao').click();
       ok('cancelar: "Voltar" não muda o pedido', !$('cancelar').open && achar(p5.id).status === 'aberto');
       document.querySelector(cartao5 + ' .cancelar-pedido').click(); $('cancelar-sim').click();
@@ -1102,7 +1174,7 @@
     zerar();
     var agora = Date.now();
     pedidos = [
-      { id: 'ex1', mesa: '3', nome: 'Marina', hora: new Date(agora - 7 * 60000).toISOString(), itens: [{ nome: 'Ice Ninho', tam: '', centavos: 1500, qtd: 2 }, { nome: 'Café coado', tam: 'G', centavos: 450, qtd: 1 }], obs: 'sem açúcar no café', total: 3450, status: 'aberto', entregueEm: '', pag: { '0-0': { forma: 'pix', pago: true }, '0-1': { forma: 'dinheiro', pago: false } } },
+      { id: 'ex1', mesa: '3', nome: 'Marina', hora: new Date(agora - 7 * 60000).toISOString(), itens: [{ nome: 'Ice Ninho', tam: '', centavos: 1500, qtd: 2 }, { nome: 'Café coado', tam: 'G', centavos: 450, qtd: 1 }], obs: 'sem açúcar no café', total: 3450, status: 'aberto', entregueEm: '', pag: { '0-0': { pago: true, fech: 1 } }, fechamentos: [{ n: 1, forma: 'pix', centavos: 1500, chaves: ['0-0'], em: new Date(agora - 3 * 60000).toISOString() }] },
       { id: 'ex2', mesa: 'Balcão', hora: new Date(agora - 2 * 60000).toISOString(), itens: [{ nome: 'Cappuccino Bookafé', tam: 'G', centavos: 1650, qtd: 1 }], obs: '', total: 1650, status: 'aberto', entregueEm: '' },
       { id: 'ex3', mesa: '8', hora: new Date(agora - 30 * 60000).toISOString(), itens: [{ nome: 'Mocha', tam: 'G', centavos: 1050, qtd: 2 }], obs: '', total: 2100, status: 'entregue', entregueEm: new Date(agora - 20 * 60000).toISOString() },
       { id: 'ex4', mesa: '2', nome: 'Paulo', hora: new Date(agora - 50 * 60000).toISOString(), itens: [{ nome: 'Vitamina', tam: '', centavos: 1200, qtd: 1 }], obs: '', total: 1200, status: 'cancelado', entregueEm: '', canceladoEm: new Date(agora - 45 * 60000).toISOString() }

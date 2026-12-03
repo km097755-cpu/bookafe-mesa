@@ -142,9 +142,17 @@
   .cartao li.pg .nome-pg { overflow-wrap: anywhere; min-width: 0; }
   .cartao li.pg .preco-pg { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--suave); }
   .cartao li.pg.pago .nome-pg { color: var(--verde); }
-  .cartao li.pg .formas { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
-  .cartao li.pg .formas button { background: transparent; border: 1px solid var(--linha); border-radius: 999px; min-height: 30px; padding: 0 12px; font-size: 13px; color: var(--suave); }
-  .cartao li.pg .formas button[aria-pressed="true"] { background: var(--creme); border-color: var(--creme); color: var(--fundo); font-weight: 600; }
+  .cartao li.pg .forma-paga { grid-column: 2 / -1; font-size: 13px; color: var(--verde); }
+  .cartao .formas { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cartao .formas button { background: transparent; border: 1px solid var(--linha); border-radius: 999px; min-height: 30px; padding: 0 12px; font-size: 13px; color: var(--suave); }
+  .cartao .formas button[aria-pressed="true"] { background: var(--creme); border-color: var(--creme); color: var(--fundo); font-weight: 600; }
+  .cartao .fechamento { display: flex; flex-direction: column; gap: 8px; background: var(--painel2); border-radius: 10px; padding: 10px; }
+  .cartao .sel-resumo { font-size: 13px; color: var(--suave); font-variant-numeric: tabular-nums; }
+  .cartao .fechamento .principal { min-height: 44px; font-size: 15px; }
+  .cartao ul.fechados { gap: 4px; }
+  .cartao ul.fechados li { align-items: center; font-size: 13px; }
+  .cartao ul.fechados li span:last-child { color: inherit; }
+  .cartao .desfazer { background: transparent; border: 0; color: var(--suave); text-decoration: underline; font-size: 13px; padding: 4px; min-height: 0; }
   .cartao .pg-resumo { font-size: 13px; color: var(--verde); font-variant-numeric: tabular-nums; }
   #cancelar { background: var(--painel); color: var(--creme); border: 1px solid #e0554a; border-radius: 14px; padding: 20px; width: min(360px, calc(100% - 24px)); }
   #cancelar[open] { display: flex; flex-direction: column; gap: 10px; }
