@@ -26,6 +26,7 @@
     var fs = 'https://firestore.googleapis.com', auth = 'https://identitytoolkit.googleapis.com', tok = 'https://securetoken.googleapis.com';
     if (LOCAL) { // só no PC ou em servidor local: o autoteste aponta para um servidor de mentira
       var pega = function (nome) { var m = new RegExp('[?&]' + nome + '=([^&#]*)').exec(location.search); try { return m ? decodeURIComponent(m[1]) : null; } catch (e) { return null; } };
+      if (pega('semnuvem')) return null; // autoteste: simula nuvem-dados.js vazio sem tocar no Firebase de verdade
       var u = pega('nuvem');
       if (u && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/i.test(u)) { fs = auth = tok = u.replace(/\/+$/, ''); if (pega('projeto')) projeto = pega('projeto'); if (pega('chave')) chave = pega('chave'); }
     }
@@ -232,6 +233,7 @@
   function proximoNumero() {
     return chamar(comChave(NUVEM.fs + '/v1/' + DB + ':commit'), { metodo: 'POST', corpo: { writes: [{
       update: { name: DB + '/contadores/pedidos' },
+      updateMask: { fieldPaths: [] }, // sem isto o documento é regravado vazio e as regras (n == antigo + 1) negam
       updateTransforms: [{ fieldPath: 'n', increment: { integerValue: '1' } }]
     }] } }).then(function (r) {
       var t = r.ok && r.json && r.json.writeResults && r.json.writeResults[0] && r.json.writeResults[0].transformResults;
